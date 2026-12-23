@@ -63,7 +63,7 @@ class TextureDrawable(private val density: Float) : Drawable() {
         }
 
         canvas.save()
-        canvas.translate(b.width * 0.8f, b.height * 0.12f)
+        canvas.translate(b.width().toFloat() * 0.8f, b.height().toFloat() * 0.12f)
         canvas.drawCircle(0f, 0f, 520f * density, glowPaint)
         canvas.restore()
     }
