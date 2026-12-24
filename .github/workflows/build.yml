@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Signed Release APK
 
 on:
   push:
@@ -27,21 +27,34 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Ensure persistent signing keystore
+        run: |
+          KEYSTORE=.github/signing/autoclicker.keystore
+          if [ ! -f "$KEYSTORE" ]; then
+            mkdir -p .github/signing
+            keytool -genkeypair -v -keystore "$KEYSTORE" -alias autoclicker -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12 -storepass autoclicker123 -keypass autoclicker123 -dname "CN=AutoClicker, OU=AutoClicker, O=AutoClicker, L=Unknown, ST=Unknown, C=US"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$KEYSTORE"
+            git commit -m "Add persistent release signing keystore [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Build signed release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AutoClicker-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AutoClicker-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
       - name: Publish APK to Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk AutoClicker.apk
+          cp app/build/outputs/apk/release/app-release.apk AutoClicker.apk
           if gh release view v1.1.0 >/dev/null 2>&1; then
             gh release upload v1.1.0 AutoClicker.apk --clobber
           else
