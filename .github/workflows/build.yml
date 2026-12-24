@@ -42,8 +42,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk AutoClicker.apk
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 AutoClicker.apk --clobber
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release upload v1.1.0 AutoClicker.apk --clobber
           else
-            gh release create v1.0.0 --title "AutoClicker v1.0.0" --notes "Auto Clicker for Android: custom interval (µs to weeks), multi-tap points, scroll swipe, circle/square/triangle/star shape drawing, random jitter, auto-stop, textured UI and floating controls." AutoClicker.apk
+            gh release create v1.1.0 --title "AutoClicker v1.1.0" --notes "Auto Clicker for Android with in-app update prompt: checks GitHub Releases on launch and lets you update with one tap. Includes tap, scroll and shape modes, multi-tap points, jitter and auto-stop." AutoClicker.apk
           fi
