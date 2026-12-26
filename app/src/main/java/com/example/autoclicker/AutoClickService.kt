@@ -1630,7 +1630,7 @@ class AutoClickService : AccessibilityService() {
         pixelTriggered = maxOf(dr, dg, db) > tolerance
     }
 
-    private val pixelSampler = object : Runnable {
+    private val pixelSampler: Runnable = object : Runnable {
         override fun run() {
             if (!running || !currentTriggerEnabled()) return
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
