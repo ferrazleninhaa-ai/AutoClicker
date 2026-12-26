@@ -829,8 +829,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingExtra="4dp"
-            android:text="FLOATING CONTROLS\n\n• Drag the red/cyan crosshair to the target. Drag the dark bar by ⋮⋮.\n\n• ▶ starts / ■ stops. ＋ adds 3 smart targets using the selected mode (long-press ＋ to pick Normal / Plus / Smart AI). － removes the last target (long-press to clear all). ⚙ opens floating settings: orientation Horizontal / Vertical / Diagonal, size 75% / 100% / 130%, opacity 20–100%, Ghost mode, live HUD, and quick mode cycle.\n\n• While clicking, the crosshair and markers ignore touches so gestures land on the app underneath. Ghost mode hides them completely while running.\n\n• Hold Volume + to start/pause and Volume − to stop (when enabled). Low battery below 15% stops clicking automatically.\n\n• Draw mode: record a freehand trace once, then replay it. Macro mode: record real taps/swipes with exact pauses, then loop them.",
-            android:textColor="#8494B3",
+            android:text="FLOATING CONTROLS\n\n• Drag the red/cyan crosshair to the target. Drag the dark bar by ⋮⋮.\n\n• ▶ starts / ■ stops. ＋ adds 3 smart targets using the selected mode (long-press ＋ to pick Normal / Plus / Smart AI). － removes the last target (long-press to clear all). ⚙ opens floating settings: orientation Horizontal / Vertical / Diagonal, size 75% / 100% / 130%, opacity 20–100%, Ghost mode, live HUD, and quick mode cycle.\n\n• While clicking, the crosshair and markers ignore touches so gestures land on the app underneath. Ghost mode hides them completely while running.\n\n• Hold Volume + to start/pause and Volume − to stop (when enabled). Low battery below 15% stops clicking automatically.\n\n• Draw mode: record a freehand trace once, then replay it. Macro mode: record real taps/swipes with exact pauses, then loop them."
+            android:textColor="#8494B3"
             android:textSize="12sp" />
 
     </LinearLayout>
