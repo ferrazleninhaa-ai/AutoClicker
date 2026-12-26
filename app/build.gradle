@@ -42,51 +42,5 @@ android {
     }
 }
 
-dependencies {plugins {
-    id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-}
-
-android {
-    namespace 'com.example.autoclicker'
-    compileSdk 34
-
-    defaultConfig {
-        applicationId "com.example.autoclicker"
-        minSdk 26
-        targetSdk 34
-        versionCode 3
-        versionName "1.2.0"
-    }
-
-    signingConfigs {
-        release {
-            storeFile rootProject.file('.github/signing/autoclicker.keystore')
-            storePassword 'autoclicker123'
-            keyAlias 'autoclicker'
-            keyPassword 'autoclicker123'
-        }
-    }
-
-    buildTypes {
-        release {
-            signingConfig signingConfigs.release
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
-    }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = '17'
-    }
-}
-
 dependencies {
-}
-
 }
