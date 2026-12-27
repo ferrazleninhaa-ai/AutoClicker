@@ -24,7 +24,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Apply AutoClicker v1.2.0 source bundle [skip ci]"
+              git commit -m "Apply AutoClicker v1.2.1 source bundle [skip ci]"
               git push origin HEAD:main
             fi
           fi
@@ -68,8 +68,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk AutoClicker.apk
-          if gh release view v1.2.0 >/dev/null 2>&1; then
-            gh release upload v1.2.0 AutoClicker.apk --clobber
+          if gh release view v1.2.1 >/dev/null 2>&1; then
+            gh release upload v1.2.1 AutoClicker.apk --clobber
           else
-            gh release create v1.2.0 --title "AutoClicker v1.2.0" --notes "Auto Clicker Pro 100x: 1-9000 CPS panel with interval sync and burst clicking, 10 action modes, floating overlay settings (orientation, size, opacity, ghost mode, HUD), Smart + target adding, anti-detection humanization, presets with export/import, pixel color trigger, volume shortcuts, timers and low-battery auto-stop, draw-path and macro recorders, neon dark UI, and the in-app GitHub update checker." AutoClicker.apk
+            gh release create v1.2.1 --title "AutoClicker v1.2.1" --notes "Auto Clicker Pro 100x v1.2.1: vertical neon floating menu docked right by default with labeled Start/Stop, Add, Move, Remove, Settings and More buttons. Move the menu left or right by tapping Move or dragging the grip; snap, reset and off-screen fixes. New More panel with quick mode/add-mode, Ghost/HUD toggles, reset panel, center target and clear targets. Keeps 1-9000 CPS, 10 modes, Smart + targets, presets export/import, pixel trigger, volume shortcuts, timers, low-battery stop, draw-path/macro recorders, update checker." AutoClicker.apk
           fi
