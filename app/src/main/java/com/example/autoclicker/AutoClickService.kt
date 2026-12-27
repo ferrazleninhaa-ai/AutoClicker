@@ -59,6 +59,11 @@ class AutoClickService : AccessibilityService() {
         const val SCROLL_GESTURE_MS = 240L
         const val SCROLL_DISTANCE_DP = 300
         const val PINCH_GESTURE_MS = 320L
+
+        const val POPUP_NONE = 0
+        const val POPUP_SETTINGS = 1
+        const val POPUP_MORE = 2
+        const val POPUP_ADD_MODE = 3
     }
 
     private lateinit var windowManager: WindowManager
@@ -84,6 +89,7 @@ class AutoClickService : AccessibilityService() {
 
     private var popupView: View? = null
     private var popupParams: WindowManager.LayoutParams? = null
+    private var popupKind = POPUP_NONE
 
     private var recorderView: View? = null
     private var recorderParams: WindowManager.LayoutParams? = null
@@ -401,105 +407,157 @@ class AutoClickService : AccessibilityService() {
     // Floating control panel
     // =====================================================================
 
-    private fun makeRoundButton(label: String, top: Int, bottom: Int, scale: Float): TextView {
-        val size = dp((44f * scale).roundToInt()).coerceAtLeast(dp(30))
+    private fun panelButtonWidth(scale: Float): Int =
+        dp((104f * scale).roundToInt()).coerceAtLeast(dp(76))
+
+    private fun panelButtonHeight(scale: Float): Int =
+        dp((38f * scale).roundToInt()).coerceAtLeast(dp(30))
+
+    private fun makeMenuButton(label: String, top: Int, bottom: Int, scale: Float): TextView {
+        val buttonHeight = panelButtonHeight(scale)
         return TextView(this).apply {
             text = label
-            textSize = (20f * scale).coerceIn(13f, 28f)
+            textSize = (12.5f * scale).coerceIn(10f, 16f)
             setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
-            width = size
-            height = size
+            maxLines = 1
+            setPadding(dp(6), 0, dp(6), 0)
+            height = buttonHeight
             elevation = dp(3).toFloat()
-            background = Neon.oval(this@AutoClickService, top, bottom)
+            background = Neon.pill(this@AutoClickService, top, bottom, 12f)
+            isClickable = true
+            isFocusable = true
         }
+    }
+
+    private fun tapFeedback(v: View) {
+        runCatching { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    }
+
+    private fun defaultPanelY(): Int = dp(150)
+
+    private fun panelEdge(): Int = dp(6)
+
+    private fun currentPanelSide(): Int =
+        prefs().getInt(Keys.PANEL_SIDE, PanelSide.RIGHT).coerceIn(PanelSide.LEFT, PanelSide.RIGHT)
+
+    private fun savePanelPosition(side: Int, y: Int) {
+        prefs().edit()
+            .putInt(Keys.PANEL_SIDE, side.coerceIn(PanelSide.LEFT, PanelSide.RIGHT))
+            .putInt(Keys.PANEL_Y, y)
+            .putInt(Keys.ORIENT, OverlayOrient.VERTICAL)
+            .apply()
+    }
+
+    private fun dockPanel(panel: View, params: WindowManager.LayoutParams, side: Int, y: Int) {
+        val dm = resources.displayMetrics
+        val edge = panelEdge()
+        val w = when {
+            panel.width > 0 -> panel.width
+            params.width > 0 -> params.width
+            else -> panel.measuredWidth
+        }
+        val h = if (panel.height > 0) panel.height else panel.measuredHeight
+        val maxY = max(edge, dm.heightPixels - h - edge)
+        params.x = if (side == PanelSide.LEFT) edge else max(edge, dm.widthPixels - w - edge)
+        params.y = y.coerceIn(edge, maxY)
+        runCatching { windowManager.updateViewLayout(panel, params) }
+        savePanelPosition(side, params.y)
     }
 
     private fun rebuildControlPanel() {
         controlPanel?.let { runCatching { windowManager.removeView(it) } }
-        val oldX = controlParams?.x ?: dp(24)
-        val oldY = controlParams?.y ?: dp(140)
-        val orient = prefs().getInt(Keys.ORIENT, OverlayOrient.HORIZONTAL).coerceIn(0, 2)
+        val p = prefs()
+        val side = currentPanelSide()
         val scale = currentScale()
+        val panelWidth = panelButtonWidth(scale)
+        val buttonHeight = panelButtonHeight(scale)
         val pad = dp((5f * scale).roundToInt()).coerceAtLeast(dp(2))
+        val gap = dp((3f * scale).roundToInt()).coerceAtLeast(dp(1))
+        val handleHeight = dp((20f * scale).roundToInt()).coerceAtLeast(dp(15))
+        val panelHeightEstimate = pad * 2 + handleHeight + 6 * (buttonHeight + gap)
 
         val panel = LinearLayout(this).apply {
-            orientation = if (orient == OverlayOrient.VERTICAL) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             setPadding(pad, pad, pad, pad)
-            background = Neon.card(this@AutoClickService, Color.argb(238, 12, 18, 34), Color.argb(170, 0, 229, 255), 22f)
-            elevation = dp(8).toFloat()
+            background = Neon.card(this@AutoClickService, Color.argb(240, 11, 17, 33), Color.argb(185, 0, 229, 255), 20f)
+            elevation = dp(9).toFloat()
             clipChildren = false
             clipToPadding = false
         }
 
         val handle = TextView(this).apply {
-            text = if (orient == OverlayOrient.VERTICAL) "⋯" else "⋮⋮"
-            textSize = (16f * scale).coerceIn(11f, 22f)
+            text = "⋮⋮⋮"
+            textSize = (11f * scale).coerceIn(9f, 15f)
             setTextColor(Neon.MUTED)
             gravity = Gravity.CENTER
-            width = if (orient == OverlayOrient.VERTICAL) dp((70f * scale).roundToInt()) else dp((26f * scale).roundToInt())
-            height = if (orient == OverlayOrient.VERTICAL) dp((22f * scale).roundToInt()) else dp((44f * scale).roundToInt())
+            height = handleHeight
+            setPadding(0, 0, 0, 0)
         }
 
-        val play = makeRoundButton("▶", Neon.GREEN, Color.rgb(0, 110, 74), scale)
+        val play = makeMenuButton("▶ Start", Neon.GREEN, Color.rgb(0, 110, 74), scale)
         play.setOnClickListener { v ->
-            runCatching { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+            tapFeedback(v)
             toggleRunning()
         }
-        val add = makeRoundButton("＋", Neon.CYAN, Color.rgb(0, 110, 170), scale)
+        val add = makeMenuButton("＋ Add", Neon.CYAN, Color.rgb(0, 110, 170), scale)
         add.setOnClickListener { v ->
-            runCatching { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+            tapFeedback(v)
             addSmartTargets()
         }
         add.setOnLongClickListener {
             showAddModePicker()
             true
         }
-        val remove = makeRoundButton("－", Neon.MAGENTA, Color.rgb(120, 20, 110), scale)
+        val move = makeMenuButton("⇄ Move", Neon.AMBER, Color.rgb(160, 86, 14), scale)
+        move.setOnClickListener { v ->
+            tapFeedback(v)
+            panel.post { togglePanelSide() }
+        }
+        val remove = makeMenuButton("－ Remove", Neon.MAGENTA, Color.rgb(120, 20, 110), scale)
         remove.setOnClickListener { v ->
-            runCatching { v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+            tapFeedback(v)
             removeLastPoint()
         }
         remove.setOnLongClickListener {
             clearPoints()
             true
         }
-        val settings = makeRoundButton("⚙", Color.rgb(70, 90, 140), Color.rgb(24, 34, 64), scale)
-        settings.setOnClickListener { toggleSettingsPopup() }
+        val settings = makeMenuButton("⚙ Settings", Color.rgb(92, 112, 170), Color.rgb(38, 48, 90), scale)
+        settings.setOnClickListener { v ->
+            tapFeedback(v)
+            toggleSettingsPopup()
+        }
+        val more = makeMenuButton("⋯ More", Color.rgb(104, 114, 140), Color.rgb(40, 47, 70), scale)
+        more.setOnClickListener { v ->
+            tapFeedback(v)
+            toggleMorePopup()
+        }
 
-        val margin = dp((3f * scale).roundToInt()).coerceAtLeast(dp(1))
-        fun addChild(v: View, w: Int, h: Int) {
-            val lp = LinearLayout.LayoutParams(w, h)
-            if (orient == OverlayOrient.VERTICAL) lp.topMargin = margin else lp.marginStart = margin
+        fun addChild(v: View, h: Int, topMargin: Int) {
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h)
+            lp.topMargin = topMargin
             panel.addView(v, lp)
         }
-        addChild(handle, handle.layoutParams?.width ?: handle.width, handle.layoutParams?.height ?: handle.height)
-        addChild(play, play.width, play.height)
-        addChild(add, add.width, add.height)
-        addChild(remove, remove.width, remove.height)
-        addChild(settings, settings.width, settings.height)
-
-        if (orient == OverlayOrient.DIAGONAL) {
-            val extra = dp((10f * scale).roundToInt()).coerceAtLeast(dp(4))
-            panel.setPadding(pad, pad, pad + extra * 5, pad + extra * 5)
-            val children = ArrayList<View>()
-            for (i in 0 until panel.childCount) children.add(panel.getChildAt(i))
-            children.forEachIndexed { i, v ->
-                v.translationX = (i * extra).toFloat()
-                v.translationY = (i * extra).toFloat()
-            }
-        }
+        addChild(handle, handleHeight, 0)
+        addChild(play, buttonHeight, gap)
+        addChild(add, buttonHeight, gap)
+        addChild(move, buttonHeight, gap)
+        addChild(remove, buttonHeight, gap)
+        addChild(settings, buttonHeight, gap)
+        addChild(more, buttonHeight, gap)
 
         val dm = resources.displayMetrics
-        val params = overlayParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            oldX.coerceIn(-dp(20), max(0, dm.widthPixels - dp(70))),
-            oldY.coerceIn(0, max(0, dm.heightPixels - dp(80))),
-            touchable = true
-        )
-        makeHandleDraggable(handle, panel, params)
+        val edge = panelEdge()
+        val savedY = controlParams?.y ?: p.getInt(Keys.PANEL_Y, defaultPanelY())
+        val maxY = max(edge, dm.heightPixels - panelHeightEstimate - edge)
+        val y = savedY.coerceIn(edge, maxY)
+        val x = if (side == PanelSide.LEFT) edge else max(edge, dm.widthPixels - panelWidth - edge)
+        val params = overlayParams(panelWidth, WindowManager.LayoutParams.WRAP_CONTENT, x, y, touchable = true)
+        makePanelGrip(panel, handle, params)
+        makePanelGrip(panel, move, params)
         windowManager.addView(panel, params)
         controlPanel = panel
         controlParams = params
@@ -509,6 +567,47 @@ class AutoClickService : AccessibilityService() {
         settingsButton = settings
         applyOverlayAlpha()
         updateControlLook()
+        panel.post {
+            if (controlPanel === panel) {
+                dockPanel(panel, params, currentPanelSide(), params.y)
+            }
+        }
+    }
+
+    private fun togglePanelSide() {
+        val next = if (currentPanelSide() == PanelSide.RIGHT) PanelSide.LEFT else PanelSide.RIGHT
+        setPanelSide(next)
+    }
+
+    private fun setPanelSide(side: Int) {
+        val safeSide = side.coerceIn(PanelSide.LEFT, PanelSide.RIGHT)
+        val y = controlParams?.y ?: prefs().getInt(Keys.PANEL_Y, defaultPanelY())
+        savePanelPosition(safeSide, y)
+        closePopup()
+        rebuildControlPanel()
+        toast("Menu moved to ${PanelSide.names[safeSide]} side")
+    }
+
+    private fun resetPanelPosition() {
+        controlParams = null
+        savePanelPosition(PanelSide.RIGHT, defaultPanelY())
+        closePopup()
+        rebuildControlPanel()
+        toast("Panel reset to top right")
+    }
+
+    private fun centerTarget() {
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels / 2
+        val cy = dm.heightPixels / 2
+        prefs().edit().putInt(Keys.TARGET_X, cx).putInt(Keys.TARGET_Y, cy).apply()
+        targetParams?.let { params ->
+            val half = targetSize / 2
+            params.x = (cx - half).coerceIn(0, max(0, dm.widthPixels - targetSize))
+            params.y = (cy - half).coerceIn(0, max(0, dm.heightPixels - targetSize))
+            targetView?.let { runCatching { windowManager.updateViewLayout(it, params) } }
+        }
+        toast("Crosshair centered")
     }
 
     private fun applyOverlayAlpha() {
@@ -518,11 +617,11 @@ class AutoClickService : AccessibilityService() {
 
     private fun updateControlLook() {
         val play = playButton ?: return
-        play.text = if (running) "■" else "▶"
+        play.text = if (running) "■ Stop" else "▶ Start"
         play.background = if (running) {
-            Neon.oval(this, Neon.RED, Color.rgb(150, 20, 50))
+            Neon.pill(this, Neon.RED, Color.rgb(150, 20, 50), 12f)
         } else {
-            Neon.oval(this, Neon.GREEN, Color.rgb(0, 110, 74))
+            Neon.pill(this, Neon.GREEN, Color.rgb(0, 110, 74), 12f)
         }
     }
 
@@ -619,10 +718,11 @@ class AutoClickService : AccessibilityService() {
         popupView?.let { runCatching { windowManager.removeView(it) } }
         popupView = null
         popupParams = null
+        popupKind = POPUP_NONE
     }
 
     private fun toggleSettingsPopup() {
-        if (popupView != null) closePopup() else showSettingsPopup()
+        if (popupKind == POPUP_SETTINGS) closePopup() else showSettingsPopup()
     }
 
     private fun showSettingsPopup() {
@@ -658,15 +758,19 @@ class AutoClickService : AccessibilityService() {
             box.addView(row)
         }
 
-        val orient = p.getInt(Keys.ORIENT, 0).coerceIn(0, 2)
-        box.addView(popupLabel("Orientation"))
-        val btnH = popupButton("Horizontal", orient == OverlayOrient.HORIZONTAL)
-        val btnV = popupButton("Vertical", orient == OverlayOrient.VERTICAL)
-        val btnD = popupButton("Diagonal", orient == OverlayOrient.DIAGONAL)
-        btnH.setOnClickListener { p.edit().putInt(Keys.ORIENT, OverlayOrient.HORIZONTAL).apply(); rebuildControlPanel() }
-        btnV.setOnClickListener { p.edit().putInt(Keys.ORIENT, OverlayOrient.VERTICAL).apply(); rebuildControlPanel() }
-        btnD.setOnClickListener { p.edit().putInt(Keys.ORIENT, OverlayOrient.DIAGONAL).apply(); rebuildControlPanel() }
-        addRow(btnH, btnV, btnD)
+        val side = currentPanelSide()
+        box.addView(popupLabel("Menu Position (vertical)"))
+        val btnLeft = popupButton("◀ Left", side == PanelSide.LEFT)
+        val btnRight = popupButton("Right ▶", side == PanelSide.RIGHT)
+        btnLeft.setOnClickListener {
+            setPanelSide(PanelSide.LEFT)
+            showSettingsPopup()
+        }
+        btnRight.setOnClickListener {
+            setPanelSide(PanelSide.RIGHT)
+            showSettingsPopup()
+        }
+        addRow(btnLeft, btnRight)
 
         val size = p.getInt(Keys.OVERLAY_SIZE, 1).coerceIn(0, 2)
         box.addView(popupLabel("UI Size"))
@@ -747,18 +851,146 @@ class AutoClickService : AccessibilityService() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
-        val dm = resources.displayMetrics
-        val width = min(dp(330), dm.widthPixels - dp(20)).coerceAtLeast(dp(240))
-        val params = overlayParams(
-            width,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            dp(10),
-            dp(96),
-            touchable = true
-        )
+        val params = createPopupParams(dp(96))
         windowManager.addView(box, params)
         popupView = box
         popupParams = params
+        popupKind = POPUP_SETTINGS
+    }
+
+    private fun popupWidth(): Int {
+        val dm = resources.displayMetrics
+        val panelWidth = panelButtonWidth(currentScale())
+        val edge = dp(8)
+        val available = dm.widthPixels - panelWidth - edge * 2
+        val maxWidth = min(dp(330), dm.widthPixels - dp(16)).coerceAtLeast(dp(160))
+        val minWidth = min(dp(200), maxWidth)
+        return available.coerceIn(minWidth, maxWidth)
+    }
+
+    private fun createPopupParams(y: Int): WindowManager.LayoutParams {
+        val dm = resources.displayMetrics
+        val width = popupWidth()
+        val side = currentPanelSide()
+        val edge = dp(8)
+        val x = if (side == PanelSide.LEFT) {
+            max(edge, dm.widthPixels - width - edge)
+        } else {
+            edge
+        }
+        val safeY = y.coerceIn(edge, max(edge, dm.heightPixels - dp(160)))
+        return overlayParams(width, WindowManager.LayoutParams.WRAP_CONTENT, x, safeY, touchable = true)
+    }
+
+    private fun toggleMorePopup() {
+        if (popupKind == POPUP_MORE) closePopup() else showMorePopup()
+    }
+
+    private fun showMorePopup() {
+        closePopup()
+        val p = prefs()
+        val side = currentPanelSide()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = Neon.card(this@AutoClickService, Color.argb(250, 9, 13, 28), Neon.AMBER, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "More Tools & Quick Fixes"
+            textSize = 16f
+            setTextColor(Neon.AMBER)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+
+        fun addRow(vararg children: TextView) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            for (c in children) {
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                lp.marginEnd = dp(4)
+                row.addView(c, lp)
+            }
+            box.addView(row)
+        }
+
+        box.addView(popupLabel("Menu Position"))
+        val leftBtn = popupButton("◀ Dock Left", side == PanelSide.LEFT)
+        val rightBtn = popupButton("Dock Right ▶", side == PanelSide.RIGHT)
+        leftBtn.setOnClickListener { setPanelSide(PanelSide.LEFT) }
+        rightBtn.setOnClickListener { setPanelSide(PanelSide.RIGHT) }
+        addRow(leftBtn, rightBtn)
+
+        box.addView(popupLabel("Quick Mode"))
+        val modeBtn = popupButton("Mode: ${Mode.names[currentMode()]}  ⟳")
+        modeBtn.setOnClickListener {
+            val next = (currentMode() + 1) % Mode.names.size
+            p.edit().putInt(Keys.MODE, next).apply()
+            stopClicking()
+            applyModeUi()
+            modeBtn.text = "Mode: ${Mode.names[next]}  ⟳"
+            toast("Mode: ${Mode.names[next]}")
+        }
+        addRow(modeBtn)
+
+        val addBtn = popupButton("Add +: ${AddMode.names[currentAddMode()].substringBefore('—').trim()}  ⟳")
+        addBtn.setOnClickListener {
+            val next = (currentAddMode() + 1) % 3
+            p.edit().putInt(Keys.ADD_MODE, next).apply()
+            addBtn.text = "Add +: ${AddMode.names[next].substringBefore('—').trim()}  ⟳"
+            toast("Add mode: ${AddMode.names[next]}")
+        }
+        addRow(addBtn)
+
+        box.addView(popupLabel("Overlay"))
+        val ghostBtn = popupButton("Ghost: ${if (p.getBoolean(Keys.GHOST, false)) "ON" else "OFF"}", p.getBoolean(Keys.GHOST, false))
+        ghostBtn.setOnClickListener {
+            val nv = !p.getBoolean(Keys.GHOST, false)
+            p.edit().putBoolean(Keys.GHOST, nv).apply()
+            ghostBtn.text = "Ghost: ${if (nv) "ON" else "OFF"}"
+            applyClickThrough(running)
+        }
+        val hudBtn = popupButton("HUD: ${if (p.getBoolean(Keys.HUD, true)) "ON" else "OFF"}", p.getBoolean(Keys.HUD, true))
+        hudBtn.setOnClickListener {
+            val nv = !p.getBoolean(Keys.HUD, true)
+            p.edit().putBoolean(Keys.HUD, nv).apply()
+            hudBtn.text = "HUD: ${if (nv) "ON" else "OFF"}"
+            updateHudVisibility()
+            toast("Live HUD ${if (nv) "enabled" else "hidden"}")
+        }
+        addRow(ghostBtn, hudBtn)
+
+        box.addView(popupLabel("Fixes"))
+        val resetBtn = popupButton("⟲ Reset Panel")
+        val centerBtn = popupButton("⌖ Center Target")
+        resetBtn.setOnClickListener { resetPanelPosition() }
+        centerBtn.setOnClickListener { centerTarget() }
+        addRow(resetBtn, centerBtn)
+
+        val clearBtn = popupButton("Clear All Targets (${points.size})")
+        clearBtn.setOnClickListener {
+            closePopup()
+            clearPoints()
+        }
+        addRow(clearBtn)
+
+        val close = popupButton("Close")
+        close.setOnClickListener { closePopup() }
+        box.addView(close, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        val params = createPopupParams(dp(96))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_MORE
     }
 
     private fun showAddModePicker() {
@@ -800,12 +1032,11 @@ class AutoClickService : AccessibilityService() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
-        val dm = resources.displayMetrics
-        val width = min(dp(330), dm.widthPixels - dp(20)).coerceAtLeast(dp(240))
-        val params = overlayParams(width, WindowManager.LayoutParams.WRAP_CONTENT, dp(10), dp(140), touchable = true)
+        val params = createPopupParams(dp(140))
         windowManager.addView(box, params)
         popupView = box
         popupParams = params
+        popupKind = POPUP_ADD_MODE
     }
 
     private fun applyModeUi() {
@@ -861,29 +1092,73 @@ class AutoClickService : AccessibilityService() {
         }
     }
 
-    private fun makeHandleDraggable(handle: View, panel: View, params: WindowManager.LayoutParams) {
+    private fun makePanelGrip(panel: View, grip: View, params: WindowManager.LayoutParams) {
         var startX = 0
         var startY = 0
         var touchX = 0f
         var touchY = 0f
-        handle.setOnTouchListener { _, event ->
+        var moved = false
+        val slop = dp(7)
+        grip.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = params.x
                     startY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = (startX + event.rawX - touchX).toInt()
-                    params.y = (startY + event.rawY - touchY).toInt()
-                    runCatching { windowManager.updateViewLayout(panel, params) }
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (!moved && (abs(dx) > slop || abs(dy) > slop)) moved = true
+                    if (moved) {
+                        val dm = resources.displayMetrics
+                        val edge = dp(2)
+                        val w = when {
+                            panel.width > 0 -> panel.width
+                            params.width > 0 -> params.width
+                            else -> panel.measuredWidth
+                        }
+                        val h = if (panel.height > 0) panel.height else panel.measuredHeight
+                        params.x = (startX + dx).toInt().coerceIn(edge, max(edge, dm.widthPixels - w - edge))
+                        params.y = (startY + dy).toInt().coerceIn(edge, max(edge, dm.heightPixels - h - edge))
+                        runCatching { windowManager.updateViewLayout(panel, params) }
+                    }
                     true
                 }
-                else -> true
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        panel.post { snapPanelAfterDrag(panel, params) }
+                    } else {
+                        v.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) panel.post { snapPanelAfterDrag(panel, params) }
+                    true
+                }
+                else -> false
             }
         }
+    }
+
+    private fun snapPanelAfterDrag(panel: View, params: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val edge = panelEdge()
+        val w = when {
+            panel.width > 0 -> panel.width
+            params.width > 0 -> params.width
+            else -> panel.measuredWidth
+        }
+        val h = if (panel.height > 0) panel.height else panel.measuredHeight
+        val side = if (params.x + w / 2 < dm.widthPixels / 2) PanelSide.LEFT else PanelSide.RIGHT
+        val y = params.y.coerceIn(edge, max(edge, dm.heightPixels - h - edge))
+        closePopup()
+        savePanelPosition(side, y)
+        rebuildControlPanel()
     }
 
     private fun setViewTouchable(view: View, params: WindowManager.LayoutParams, touchable: Boolean) {

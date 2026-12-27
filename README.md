@@ -12,8 +12,9 @@ Floating auto clicker with three modes, built with an `AccessibilityService` (`d
 - **Shape mode:** traces a circle, square, triangle or star around the crosshair (size/radius in px).
 - **Random jitter ±% (0–50):** human-like random variation on every interval.
 - **Auto-stop after N cycles:** stop automatically after N taps/swipes/shapes (0 = never).
-- **Look & feel:** textured gradient background with dot grid + glow, gradient buttons, glowing crosshair with double ring and center dot, gradient floating control bar, haptic feedback.
-- Draggable floating controls: red **crosshair** + dark control bar (**⋮⋮** handle, **▶/■**, **＋**, **－**). While running, crosshair/markers become touch-through so gestures land on the app underneath.
+- **Look & feel:** textured gradient background with dot grid + glow, gradient buttons, glowing crosshair with double ring and center dot, vertical neon floating menu, haptic feedback.
+- **Vertical floating menu (docked right by default):** **▶ Start / ■ Stop**, **＋ Add**, **⇄ Move**, **－ Remove**, **⚙ Settings**, **⋯ More**. Tap **⇄ Move** to switch Left/Right, or drag the **Move** button or **⋮⋮** grip to reposition the menu; release to snap it to the nearest side. While running, crosshair/markers become touch-through so gestures land on the app underneath.
+- **More tools & fixes:** dock Left/Right, quick mode cycle, Add + mode cycle, Ghost/HUD toggles, reset panel to top-right, center target, and clear all targets.
 - Settings and points are saved between sessions.
 
 ## Build the APK in the cloud (GitHub Actions)
@@ -34,11 +35,13 @@ Toolchain: AGP 8.5.2, Gradle 8.7, JDK 17, Kotlin 2.0.21, compileSdk 34, minSdk 2
 2. Settings → Accessibility → Downloaded apps → enable **Auto Clicker**.
    - Android 13+ may grey out the toggle with "Restricted setting" for sideloaded APKs: Settings → Apps → **Auto Clicker** → ⋮ → **Allow restricted settings**, then try again.
 3. Pick interval value + unit, mode (Tap / Scroll / Shape), and tap **Save settings**.
-4. Floating red crosshair and the control bar appear:
+4. The vertical neon menu appears on the right side with the floating red crosshair and HUD:
    - Drag the crosshair onto the target.
-   - Tap **＋** to save the current crosshair as a multi-tap point; drag numbered markers to fix them; **－** removes the last point.
-   - Drag the control bar by **⋮⋮** anywhere it won't cover the crosshair.
-   - Tap **▶** to start (turns red **■**), tap **■** to stop.
+   - Tap **＋ Add** to add 3 smart multi-point targets; drag numbered markers to fix them; **－ Remove** removes the last target (long-press to clear all).
+   - Tap **⇄ Move** to dock the menu on the left or right. Drag the **⇄ Move** button or the **⋮⋮** grip anywhere, then release to snap to the nearest side.
+   - Tap **⚙ Settings** for menu side, UI size, opacity, Ghost mode, HUD, and quick mode/add-mode cycling.
+   - Tap **⋯ More** for extra tools: dock Left/Right, quick mode/add mode, Ghost/HUD toggles, reset panel to top-right, center target, and clear all targets.
+   - Tap **▶ Start** to start (turns red **■ Stop**), tap **■ Stop** to stop.
 5. In Scroll mode choose swipe direction; in Shape mode choose shape and radius.
 
 ## Project layout

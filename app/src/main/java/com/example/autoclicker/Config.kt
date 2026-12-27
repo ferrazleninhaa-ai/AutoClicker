@@ -57,6 +57,12 @@ object OverlayOrient {
     val names = arrayOf("Horizontal", "Vertical", "Diagonal")
 }
 
+object PanelSide {
+    const val LEFT = 0
+    const val RIGHT = 1
+    val names = arrayOf("Left", "Right")
+}
+
 object OverlaySize {
     const val SMALL = 0
     const val MEDIUM = 1
@@ -95,6 +101,8 @@ object Keys {
     const val TRIGGER_ENABLED = "trigger_enabled"
     const val TRIGGER_TOL = "trigger_tolerance"
     const val ORIENT = "overlay_orientation"
+    const val PANEL_SIDE = "panel_side"
+    const val PANEL_Y = "panel_y"
     const val OVERLAY_SIZE = "overlay_size"
     const val OPACITY = "overlay_opacity"
     const val GHOST = "ghost_mode"
