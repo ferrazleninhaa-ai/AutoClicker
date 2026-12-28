@@ -692,7 +692,7 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(6) }
         }
         val valueEdit = EditText(this).apply {
-            hint = "100"
+            setHint("100")
             setText(cfg.valueText)
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSelection(text.length)
@@ -763,7 +763,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
         val targets = TargetStore.parse(prefs.getString(Keys.TARGETS, ""))
         val maxTarget = if (targets.isEmpty()) 0.0 else TargetStore.maxTargetCps(targets, cps)
-        val retry = { applyTiming(rawValue, unitIdx, showToast) }
+        val retry: () -> Unit = { applyTiming(rawValue, unitIdx, showToast) }
         if (!ensureAdvancedOrRetry(cps, ns, unitIdx, maxTarget, retry)) return false
         val cfg = AppConfig.from(prefs)
         val canonical = ConfigUtil.formatValue(TimeUnits.fromNs(ns, unitIdx))
@@ -1536,7 +1536,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
         val targets = TargetStore.parse(prefs.getString(Keys.TARGETS, ""))
         val maxTarget = if (targets.isEmpty()) 0.0 else TargetStore.maxTargetCps(targets, cps)
-        val retry = { persistSettings(showToast) }
+        val retry: () -> Unit = { persistSettings(showToast) }
         if (!ensureAdvancedOrRetry(cps, intervalNs, unitIndex, maxTarget, retry)) return false
 
         val dir = when {
