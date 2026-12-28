@@ -24,7 +24,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "Apply AutoClicker v1.2.1 source bundle [skip ci]"
+              git commit -m "Apply AutoClicker v1.3.0 source bundle [skip ci]"
               git push origin HEAD:main
             fi
           fi
@@ -68,8 +68,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk AutoClicker.apk
-          if gh release view v1.2.1 >/dev/null 2>&1; then
-            gh release upload v1.2.1 AutoClicker.apk --clobber
+          NOTES=$(cat <<'NOTES_EOF'
+          Auto Clicker Pro v1.3.0 — Real Units, Multi-Button Targets & Customization
+
+          Highlights
+          - Real time units: ns, µs, ms, s, min, h, d, wk, ps, fs with true nanosecond conversion and scheduling (no forced ms rounding).
+          - Verified high-speed timing: advanced verification required above 300 CPS and for ns/ps/fs units; live HUD shows Target vs measured Real CPS.
+          - Quick timing: tap the HUD or the app's timing/CPS controls for a quick popup/input to adjust timing.
+          - Multi-button targets: ＋ Add adds buttons, split ＋ opens presets (1×100, 1×500, 5×100 each, 5×500 each, scroll and custom). Each button runs one-at-a-time at its own position with its own CPS and tap/scroll action. Live total-CPS preview.
+          - Rotation-safe overlays: overlays, markers, menu and popups are rescaled and rebuilt without duplicates, losses or off-screen positions.
+          - Profile & customization: local profile name and emoji/gallery avatar, custom app display name, improved icon presets (launcher icon switch) and pinned custom shortcut where Android supports it.
+          - Report a Bug: description, device/display/log info, copy to clipboard and open a pre-filled GitHub issue.
+          - Credits: TikTok @eduardoferraz903, Made with AndroidCode, AndroidCode GitHub project and project GitHub — tappable in the app and floating menu.
+          - Close UI + remembered reopen method: floating bubble, volume button, notification or shake; restore the floating UI anytime.
+          - 25+ improvements: better visuals, refreshed neon icons, faster scheduler, richer target editor, safer migration of v1.2.x prefs/presets, improved quick settings, clearer status and help, and more.
+
+          Preserves 10 modes, presets export/import, pixel trigger, volume shortcuts, timers, recorders, update checker, low-battery stop and signed release AutoClicker.apk.
+          NOTES_EOF
+          )
+          if gh release view v1.3.0 >/dev/null 2>&1; then
+            gh release upload v1.3.0 AutoClicker.apk --clobber
+            gh release edit v1.3.0 --title "AutoClicker v1.3.0" --notes "$NOTES"
           else
-            gh release create v1.2.1 --title "AutoClicker v1.2.1" --notes "Auto Clicker Pro 100x v1.2.1: vertical neon floating menu docked right by default with labeled Start/Stop, Add, Move, Remove, Settings and More buttons. Move the menu left or right by tapping Move or dragging the grip; snap, reset and off-screen fixes. New More panel with quick mode/add-mode, Ghost/HUD toggles, reset panel, center target and clear targets. Keeps 1-9000 CPS, 10 modes, Smart + targets, presets export/import, pixel trigger, volume shortcuts, timers, low-battery stop, draw-path/macro recorders, update checker." AutoClicker.apk
+            gh release create v1.3.0 --title "AutoClicker v1.3.0" --notes "$NOTES" AutoClicker.apk
           fi
