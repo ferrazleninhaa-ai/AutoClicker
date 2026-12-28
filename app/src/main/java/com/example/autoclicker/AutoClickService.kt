@@ -1,20 +1,28 @@
 package com.example.autoclicker
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -41,7 +49,6 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -64,6 +71,18 @@ class AutoClickService : AccessibilityService() {
         const val POPUP_SETTINGS = 1
         const val POPUP_MORE = 2
         const val POPUP_ADD_MODE = 3
+        const val POPUP_ADD_TARGET = 4
+        const val POPUP_TARGET_EDIT = 5
+        const val POPUP_REOPEN = 6
+        const val POPUP_VERIFY = 7
+
+        const val ACTION_REOPEN = "com.example.autoclicker.ACTION_REOPEN_UI"
+        const val RESTORE_CHANNEL_ID = "autoclicker_restore_ui"
+        const val RESTORE_NOTIFICATION_ID = 4201
+
+        const val TIKTOK_URL = "https://www.tiktok.com/@eduardoferraz903"
+        const val ANDROIDCODE_URL = "https://github.com/androidcode-app/androidcode"
+        const val GITHUB_URL = "https://github.com/ferrazleninhaa-ai/AutoClicker"
     }
 
     private lateinit var windowManager: WindowManager
@@ -75,7 +94,9 @@ class AutoClickService : AccessibilityService() {
 
     private data class MarkerHolder(val view: View, val params: WindowManager.LayoutParams)
     private val markers = mutableListOf<MarkerHolder>()
-    private val points = mutableListOf<Pt>()
+    private val targets = mutableListOf<ClickTarget>()
+    private val targetNextDueNs = DoubleArray(TargetStore.MAX_TARGETS)
+    private var targetDueValid = false
 
     private var controlPanel: LinearLayout? = null
     private var controlParams: WindowManager.LayoutParams? = null
@@ -108,6 +129,27 @@ class AutoClickService : AccessibilityService() {
     private var burstBudget = 0.0
     private var batteryLevel = -1
 
+    // Nanosecond scheduler state
+    private var nextDeadlineNs = 0.0
+    private var lastBatchNs = 0L
+    private var batchCarry = 0.0
+    private var gestureBusyUntilNs = 0L
+
+    // Rotation tracking
+    private var lastWidth = 0
+    private var lastHeight = 0
+
+    // Closed UI / reopen affordance
+    private var uiClosed = false
+    private var bubbleView: View? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var sensorManager: SensorManager? = null
+    private var shakeListener: SensorEventListener? = null
+    private var lastShakeAt = 0L
+    private var lastAccel = 0f
+    private var restoreNotificationShown = false
+    private var verifyAction: (() -> Unit)? = null
+
     private var pixelBaseline: Int? = null
     private var pixelTriggered = false
     private var pixelSampleInFlight = false
@@ -127,27 +169,108 @@ class AutoClickService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        points.clear()
-        points.addAll(ConfigUtil.parsePoints(prefs().getString(Keys.POINTS, "")))
+        AppConfig.migrateUnits(prefs())
+        val cfg = AppConfig.from(prefs())
+        targets.clear()
+        targets.addAll(TargetStore.load(prefs(), cfg.cps))
         drawPoints = ConfigUtil.parsePoints(prefs().getString(Keys.DRAW_PATH, ""))
         macroStrokes = MacroUtil.parse(prefs().getString(Keys.MACRO, ""))
         computeSizes()
+        val dm = resources.displayMetrics
+        lastWidth = dm.widthPixels
+        lastHeight = dm.heightPixels
         addTargetOverlay()
         rebuildMarkers()
         rebuildControlPanel()
         addHudOverlay()
         applyOverlayAlpha()
-        applyClickThrough(false)
-        updateHudVisibility()
+        uiClosed = prefs().getBoolean(Keys.UI_CLOSED, false)
+        if (uiClosed) {
+            hideMainUiForClosed()
+            applyClickThrough(false)
+            showRestoreAffordance(true)
+        } else {
+            applyClickThrough(false)
+            updateHudVisibility()
+        }
+        updateControlLook()
         updateHud()
         runCatching { registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }
         handler.post(hudUpdater)
+        LogTail.add("Service connected · targets=${targets.size} · closed=$uiClosed")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
         stopClicking()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::windowManager.isInitialized) return
+        handleConfigurationChanged()
+    }
+
+    private fun handleConfigurationChanged() {
+        val dm = resources.displayMetrics
+        val newW = dm.widthPixels
+        val newH = dm.heightPixels
+        if (newW == lastWidth && newH == lastHeight) return
+        val oldW = if (lastWidth > 0) lastWidth else newW
+        val oldH = if (lastHeight > 0) lastHeight else newH
+        LogTail.add("Configuration change ${oldW}x$oldH -> ${newW}x$newH")
+        if (recorderView != null) {
+            removeRecorder()
+            toast("Recorder closed after rotation")
+        }
+        stopClicking()
+        closePopup()
+        verifyAction = null
+        scaleOverlayPositions(oldW, oldH, newW, newH)
+        removeAllOverlayViews()
+        computeSizes()
+        addTargetOverlay()
+        rebuildMarkers()
+        rebuildControlPanel()
+        addHudOverlay()
+        applyOverlayAlpha()
+        lastWidth = newW
+        lastHeight = newH
+        if (uiClosed) {
+            hideMainUiForClosed()
+            applyClickThrough(false)
+            showRestoreAffordance(true)
+        } else {
+            applyClickThrough(false)
+            updateHudVisibility()
+        }
+        updateControlLook()
+        updateHud()
+    }
+
+    private fun scaleOverlayPositions(oldW: Int, oldH: Int, newW: Int, newH: Int) {
+        fun sx(v: Int): Int = if (oldW <= 0) v else (v.toDouble() * newW / oldW).roundToInt()
+        fun sy(v: Int): Int = if (oldH <= 0) v else (v.toDouble() * newH / oldH).roundToInt()
+        val p = prefs()
+        val half = max(targetSize / 2, 1)
+        val tx = sx(p.getInt(Keys.TARGET_X, oldW / 2)).coerceIn(half, max(half, newW - half))
+        val ty = sy(p.getInt(Keys.TARGET_Y, oldH / 2)).coerceIn(half, max(half, newH - half))
+        p.edit()
+            .putInt(Keys.TARGET_X, tx)
+            .putInt(Keys.TARGET_Y, ty)
+            .putInt(Keys.PANEL_Y, sy(p.getInt(Keys.PANEL_Y, defaultPanelY())))
+            .apply()
+        if (targets.isNotEmpty()) {
+            for (i in targets.indices) {
+                val t = targets[i]
+                targets[i] = t.copy(
+                    x = sx(t.x).coerceIn(4, max(4, newW - 4)),
+                    y = sy(t.y).coerceIn(4, max(4, newH - 4))
+                )
+            }
+            TargetStore.save(p, targets)
+        }
     }
 
     override fun onDestroy() {
@@ -158,18 +281,33 @@ class AutoClickService : AccessibilityService() {
         runCatching { unregisterReceiver(batteryReceiver) }
         removeRecorder()
         closePopup()
-        targetView?.let { runCatching { windowManager.removeView(it) } }
-        controlPanel?.let { runCatching { windowManager.removeView(it) } }
-        hudView?.let { runCatching { windowManager.removeView(it) } }
-        markers.forEach { runCatching { windowManager.removeView(it.view) } }
-        markers.clear()
-        targetView = null
-        targetParams = null
-        controlPanel = null
-        controlParams = null
-        hudView = null
+        clearRestoreAffordance()
+        if (::windowManager.isInitialized) removeAllOverlayViews()
+        verifyAction = null
         instance = null
         super.onDestroy()
+    }
+
+    private fun removeAllOverlayViews() {
+        if (!::windowManager.isInitialized) return
+        targetView?.let { runCatching { windowManager.removeView(it) } }
+        targetView = null
+        targetParams = null
+        markers.forEach { holder -> runCatching { windowManager.removeView(holder.view) } }
+        markers.clear()
+        controlPanel?.let { runCatching { windowManager.removeView(it) } }
+        controlPanel = null
+        controlParams = null
+        playButton = null
+        addButton = null
+        removeButton = null
+        settingsButton = null
+        hudView?.let { runCatching { windowManager.removeView(it) } }
+        hudView = null
+        hudParams = null
+        bubbleView?.let { runCatching { windowManager.removeView(it) } }
+        bubbleView = null
+        bubbleParams = null
     }
 
     // =====================================================================
@@ -179,8 +317,9 @@ class AutoClickService : AccessibilityService() {
     private fun prefs() = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
 
     private fun currentMode(): Int = prefs().getInt(Keys.MODE, Mode.SINGLE_TAP).coerceIn(0, Mode.names.size - 1)
-    private fun currentCps(): Int = prefs().getInt(Keys.CPS, 10).coerceIn(1, 9000)
-    private fun currentIntervalMs(): Long = prefs().getLong(Keys.INTERVAL_MS, 100L).coerceIn(1L, 604800000L)
+    private fun currentCps(): Double = AppConfig.from(prefs()).cps
+    private fun currentIntervalNs(): Double = AppConfig.from(prefs()).intervalNs
+    private fun currentUnitIndex(): Int = AppConfig.from(prefs()).unitIndex
     private fun currentJitter(): Int = prefs().getInt(Keys.JITTER, 0).coerceIn(0, 50)
     private fun currentMaxCycles(): Int = prefs().getInt(Keys.MAX_CYCLES, 0).coerceAtLeast(0)
     private fun currentAddMode(): Int = prefs().getInt(Keys.ADD_MODE, AddMode.NORMAL).coerceIn(0, 2)
@@ -207,6 +346,17 @@ class AutoClickService : AccessibilityService() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
+    private fun openExternalUrl(url: String) {
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Exception) {
+            toast("No browser found")
+        }
+    }
+
     private fun overlayParams(
         w: Int,
         h: Int,
@@ -229,8 +379,9 @@ class AutoClickService : AccessibilityService() {
     /** Called by MainActivity after settings are saved. */
     fun onPrefsChanged() {
         stopClicking()
-        points.clear()
-        points.addAll(ConfigUtil.parsePoints(prefs().getString(Keys.POINTS, "")))
+        val cfg = AppConfig.from(prefs())
+        targets.clear()
+        targets.addAll(TargetStore.load(prefs(), cfg.cps))
         drawPoints = ConfigUtil.parsePoints(prefs().getString(Keys.DRAW_PATH, ""))
         macroStrokes = MacroUtil.parse(prefs().getString(Keys.MACRO, ""))
         closePopup()
@@ -239,10 +390,16 @@ class AutoClickService : AccessibilityService() {
         rebuildMarkers()
         rebuildControlPanel()
         applyOverlayAlpha()
-        applyClickThrough(false)
-        updateHudVisibility()
-        updateHud()
         updateControlLook()
+        updateHud()
+        if (uiClosed) {
+            hideMainUiForClosed()
+            applyClickThrough(false)
+            showRestoreAffordance(true)
+        } else {
+            applyClickThrough(false)
+            updateHudVisibility()
+        }
     }
 
     // =====================================================================
@@ -298,35 +455,88 @@ class AutoClickService : AccessibilityService() {
     }
 
     // =====================================================================
-    // Multi-point markers
+    // Multi-button targets (per-target CPS + tap/scroll action)
     // =====================================================================
 
-    private fun savePoints() {
-        prefs().edit().putString(Keys.POINTS, ConfigUtil.serializePoints(points)).apply()
+    private fun saveTargets() {
+        TargetStore.save(prefs(), targets)
+    }
+
+    private fun clampTargetPoint(x: Int, y: Int): Pt {
+        val dm = resources.displayMetrics
+        return Pt(x.coerceIn(6, max(6, dm.widthPixels - 6)), y.coerceIn(6, max(6, dm.heightPixels - 6)))
+    }
+
+    private fun ringPositions(center: Pt, count: Int): List<Pt> {
+        if (count <= 1) return listOf(clampTargetPoint(center.x, center.y))
+        val dm = resources.displayMetrics
+        val scale = currentScale()
+        val radius = dp((72f * scale).roundToInt()).coerceAtLeast(dp(42))
+        val minDim = min(dm.widthPixels, dm.heightPixels)
+        val rad = min(radius, max(dp(36), minDim / 3))
+        val out = ArrayList<Pt>()
+        for (i in 0 until count) {
+            val angle = -Math.PI / 2.0 + i * 2.0 * Math.PI / count
+            out.add(clampTargetPoint(
+                (center.x + rad * cos(angle)).roundToInt(),
+                (center.y + rad * sin(angle)).roundToInt()
+            ))
+        }
+        return out
+    }
+
+    private fun nextAddPosition(center: Pt): Pt {
+        if (targets.isEmpty()) return clampTargetPoint(center.x, center.y)
+        val dm = resources.displayMetrics
+        val scale = currentScale()
+        val baseR = dp((68f * scale).roundToInt()).coerceAtLeast(dp(42))
+        val n = targets.size
+        val ring = baseR * (1 + (n / 7))
+        val maxR = min(dm.widthPixels, dm.heightPixels) * 0.36
+        val r = min(ring.toFloat(), maxR.toFloat())
+        val angle = -Math.PI / 2.0 + n * 2.399963229728653
+        return clampTargetPoint(
+            (center.x + r * cos(angle)).roundToInt(),
+            (center.y + r * sin(angle)).roundToInt()
+        )
     }
 
     private fun rebuildMarkers() {
         markers.forEach { holder -> runCatching { windowManager.removeView(holder.view) } }
         markers.clear()
-        if (currentMode() != Mode.MULTI_POINT) return
+        if (currentMode() != Mode.MULTI_POINT || targets.isEmpty()) {
+            applyClickThrough(running)
+            return
+        }
         val half = markerSize / 2
-        points.forEachIndexed { index, point ->
+        targets.forEachIndexed { index, target ->
+            val isScroll = target.action != TargetAction.TAP
             val view = TextView(this).apply {
                 text = (index + 1).toString()
                 textSize = (11f * currentScale()).coerceIn(9f, 18f)
                 setTextColor(Color.WHITE)
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                background = Neon.oval(this@AutoClickService, Neon.MAGENTA, Color.rgb(90, 20, 140))
+                background = if (isScroll) {
+                    Neon.oval(this@AutoClickService, Neon.CYAN, Color.rgb(10, 82, 120))
+                } else {
+                    Neon.oval(this@AutoClickService, Neon.MAGENTA, Color.rgb(90, 20, 140))
+                }
+                setOnLongClickListener {
+                    showTargetEditorPopup(index)
+                    true
+                }
             }
-            val params = overlayParams(markerSize, markerSize, point.x - half, point.y - half, touchable = true)
+            val params = overlayParams(markerSize, markerSize, target.x - half, target.y - half, touchable = true)
             makeClickableDraggable(
                 view = view,
                 params = params,
+                onTap = { showTargetEditorPopup(index) },
                 onMoved = {
-                    if (index < points.size) {
-                        points[index] = Pt(params.x + half, params.y + half)
-                        savePoints()
+                    if (index < targets.size) {
+                        val moved = clampTargetPoint(params.x + half, params.y + half)
+                        targets[index] = targets[index].copy(x = moved.x, y = moved.y)
+                        saveTargets()
                     }
                 }
             )
@@ -336,71 +546,115 @@ class AutoClickService : AccessibilityService() {
         applyClickThrough(running)
     }
 
-    private fun addSmartTargets() {
-        val dm = resources.displayMetrics
-        val c = cursorCenter()
-        val scale = currentScale()
-        val rad = dp((62f * scale).roundToInt()).coerceAtLeast(dp(28))
-        val dy = (rad * 0.866).roundToInt()
-        val candidates = listOf(
-            Pt(c.x.coerceIn(8, dm.widthPixels - 8), (c.y - rad).coerceIn(8, dm.heightPixels - 8)),
-            Pt((c.x - dy).coerceIn(8, dm.widthPixels - 8), (c.y + rad / 2).coerceIn(8, dm.heightPixels - 8)),
-            Pt((c.x + dy).coerceIn(8, dm.widthPixels - 8), (c.y + rad / 2).coerceIn(8, dm.heightPixels - 8))
-        )
-        points.addAll(candidates)
-        savePoints()
-        rebuildMarkers()
-        applyClickThrough(running)
-
-        val addMode = currentAddMode()
-        val p = prefs()
-        when (addMode) {
-            AddMode.NORMAL -> {
-                val oldCps = currentCps()
-                val newCps = (oldCps * 3).coerceIn(1, 9000)
-                val ms = 1000.0 / newCps
-                val newInterval = ms.roundToLong().coerceAtLeast(1L)
-                p.edit()
-                    .putInt(Keys.CPS, newCps)
-                    .putLong(Keys.INTERVAL_MS, newInterval)
-                    .putString(Keys.VALUE_TEXT, ConfigUtil.formatNumber(ms, 3))
-                    .putInt(Keys.UNIT_INDEX, 1)
-                    .apply()
-                toast("Normal 1/3: 3 targets added — cycle split → $newCps CPS")
-            }
-            AddMode.PLUS -> {
-                val perTapMs = 1000.0 / currentCps()
-                val loopMs = perTapMs * points.size
-                toast("Plus: 3 targets added — loop ${ConfigUtil.formatNumber(loopMs, 1)} ms (${points.size} taps, e.g. 200(1)→600(3))")
-            }
-            else -> {
-                toast("Smart AI: 3 targets added — parallel >100 CPS, staggered ≤100 CPS")
-            }
+    private fun switchToMultiButtonMode() {
+        if (currentMode() != Mode.MULTI_POINT) {
+            prefs().edit().putInt(Keys.MODE, Mode.MULTI_POINT).apply()
         }
+    }
+
+    private fun addOneTarget() {
+        if (targets.size >= TargetStore.MAX_TARGETS) {
+            toast("Maximum ${TargetStore.MAX_TARGETS} buttons reached")
+            return
+        }
+        val cps = currentCps()
+        ensureAdvancedGate(
+            cps, currentIntervalNs(), currentUnitIndex(),
+            "Adding a button at ${ConfigUtil.formatCps(cps)} CPS"
+        ) {
+            val pos = nextAddPosition(cursorCenter())
+            targets.add(ClickTarget(pos.x, pos.y, cps, TargetAction.TAP))
+            saveTargets()
+            switchToMultiButtonMode()
+            rebuildMarkers()
+            updateHud()
+            LogTail.add("Added target #${targets.size} at ${pos.x},${pos.y} · ${ConfigUtil.formatCps(cps)} CPS")
+            toast("Added button ${targets.size} · ${ConfigUtil.formatCps(cps)} CPS · total ${ConfigUtil.formatCps(TargetStore.totalCps(targets, currentCps()))} CPS")
+        }
+    }
+
+    private fun addTargetsPreset(count: Int, perCps: Double, action: Int, actionLabel: String = "") {
+        val safeCount = count.coerceIn(1, TargetStore.MAX_TARGETS)
+        if (targets.size + safeCount > TargetStore.MAX_TARGETS) {
+            toast("Only ${TargetStore.MAX_TARGETS - targets.size} button slot(s) left")
+            return
+        }
+        val safeCps = perCps.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        ensureAdvancedGate(
+            safeCps, TimeUnits.intervalFor(safeCps), currentUnitIndex(),
+            "Adding $safeCount button(s) at ${ConfigUtil.formatCps(safeCps)} CPS each"
+        ) {
+            val positions = ringPositions(cursorCenter(), safeCount)
+            for (p in positions) {
+                if (targets.size >= TargetStore.MAX_TARGETS) break
+                targets.add(ClickTarget(p.x, p.y, safeCps, action))
+            }
+            saveTargets()
+            switchToMultiButtonMode()
+            closePopup()
+            rebuildMarkers()
+            updateHud()
+            val total = TargetStore.totalCps(targets, currentCps())
+            val act = if (actionLabel.isNotBlank()) actionLabel else TargetAction.shortName(action)
+            LogTail.add("Preset added: x$safeCount $action at ${ConfigUtil.formatCps(safeCps)} CPS")
+            toast("Added $safeCount × ${ConfigUtil.formatCps(safeCps)} CPS ($act) · total ${ConfigUtil.formatCps(total)} CPS")
+        }
+    }
+
+    private fun changeTargetCps(index: Int, newCps: Double) {
+        if (index !in targets.indices) return
+        val useGlobal = newCps <= 0.0
+        val safe = if (useGlobal) 0.0 else newCps.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        val gateCps = if (useGlobal) currentCps() else safe
+        ensureAdvancedGate(
+            gateCps, TimeUnits.intervalFor(gateCps), currentUnitIndex(),
+            if (useGlobal) "Using global ${ConfigUtil.formatCps(gateCps)} CPS for button ${index + 1}"
+            else "Setting button ${index + 1} to ${ConfigUtil.formatCps(safe)} CPS"
+        ) {
+            if (index !in targets.indices) return@ensureAdvancedGate
+            val old = targets[index]
+            targets[index] = old.copy(cps = safe)
+            saveTargets()
+            if (running) initTargetSchedule(SystemClock.elapsedRealtimeNanos().toDouble())
+            rebuildMarkers()
+            updateHud()
+            showTargetEditorPopup(index)
+        }
+    }
+
+    private fun removeTargetAt(index: Int) {
+        if (index !in targets.indices) return
+        targets.removeAt(index)
+        saveTargets()
+        if (running) initTargetSchedule(SystemClock.elapsedRealtimeNanos().toDouble())
+        rebuildMarkers()
         updateHud()
+        closePopup()
+        toast("Button removed · ${targets.size} left")
     }
 
     private fun removeLastPoint() {
-        if (points.isEmpty()) {
-            toast("No targets to remove")
+        if (targets.isEmpty()) {
+            toast("No buttons to remove")
             return
         }
-        points.removeAt(points.size - 1)
-        savePoints()
+        targets.removeAt(targets.size - 1)
+        saveTargets()
         rebuildMarkers()
-        applyClickThrough(running)
-        toast("Target removed (${points.size} left)")
+        updateHud()
+        toast("Button removed (${targets.size} left)")
     }
 
     private fun clearPoints() {
-        if (points.isEmpty()) {
-            toast("No targets to clear")
+        if (targets.isEmpty()) {
+            toast("No buttons to clear")
             return
         }
-        points.clear()
-        savePoints()
+        targets.clear()
+        saveTargets()
         rebuildMarkers()
-        toast("All targets cleared")
+        updateHud()
+        toast("All buttons cleared")
     }
 
     // =====================================================================
@@ -468,6 +722,8 @@ class AutoClickService : AccessibilityService() {
 
     private fun rebuildControlPanel() {
         controlPanel?.let { runCatching { windowManager.removeView(it) } }
+        controlPanel = null
+        controlParams = null
         val p = prefs()
         val side = currentPanelSide()
         val scale = currentScale()
@@ -476,7 +732,8 @@ class AutoClickService : AccessibilityService() {
         val pad = dp((5f * scale).roundToInt()).coerceAtLeast(dp(2))
         val gap = dp((3f * scale).roundToInt()).coerceAtLeast(dp(1))
         val handleHeight = dp((20f * scale).roundToInt()).coerceAtLeast(dp(15))
-        val panelHeightEstimate = pad * 2 + handleHeight + 6 * (buttonHeight + gap)
+        val footerHeight = dp((30f * scale).roundToInt()).coerceAtLeast(dp(22))
+        val panelHeightEstimate = pad * 2 + handleHeight + 7 * (buttonHeight + gap) + footerHeight
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -505,10 +762,19 @@ class AutoClickService : AccessibilityService() {
         val add = makeMenuButton("＋ Add", Neon.CYAN, Color.rgb(0, 110, 170), scale)
         add.setOnClickListener { v ->
             tapFeedback(v)
-            addSmartTargets()
+            addOneTarget()
         }
         add.setOnLongClickListener {
-            showAddModePicker()
+            showAddTargetPopup()
+            true
+        }
+        val quickAdd = makeMenuButton("＋", Neon.AMBER, Color.rgb(160, 86, 14), scale)
+        quickAdd.setOnClickListener { v ->
+            tapFeedback(v)
+            showAddTargetPopup()
+        }
+        quickAdd.setOnLongClickListener {
+            showAddTargetPopup()
             true
         }
         val move = makeMenuButton("⇄ Move", Neon.AMBER, Color.rgb(160, 86, 14), scale)
@@ -535,6 +801,11 @@ class AutoClickService : AccessibilityService() {
             tapFeedback(v)
             toggleMorePopup()
         }
+        val closeUi = makeMenuButton("✕ Close UI", Color.rgb(78, 86, 112), Color.rgb(34, 40, 62), scale)
+        closeUi.setOnClickListener { v ->
+            tapFeedback(v)
+            closeUiWithPicker()
+        }
 
         fun addChild(v: View, h: Int, topMargin: Int) {
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, h)
@@ -543,11 +814,48 @@ class AutoClickService : AccessibilityService() {
         }
         addChild(handle, handleHeight, 0)
         addChild(play, buttonHeight, gap)
-        addChild(add, buttonHeight, gap)
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val addLp = LinearLayout.LayoutParams(0, buttonHeight, 1f)
+        addRow.addView(add, addLp)
+        val quickLp = LinearLayout.LayoutParams(buttonHeight, buttonHeight).apply { marginStart = gap }
+        addRow.addView(quickAdd, quickLp)
+        addChild(addRow, buttonHeight, gap)
         addChild(move, buttonHeight, gap)
         addChild(remove, buttonHeight, gap)
         addChild(settings, buttonHeight, gap)
         addChild(more, buttonHeight, gap)
+        addChild(closeUi, buttonHeight, gap)
+
+        val creditSize = (8.2f * scale).coerceIn(7f, 10.5f)
+        val creditTikTok = TextView(this).apply {
+            text = "TikTok @eduardoferraz903"
+            textSize = creditSize
+            setTextColor(Neon.CYAN)
+            gravity = Gravity.CENTER
+            maxLines = 2
+            setPadding(0, dp(2), 0, 0)
+            isClickable = true
+            setOnClickListener { openExternalUrl(TIKTOK_URL) }
+        }
+        val creditMade = TextView(this).apply {
+            text = "Made with AndroidCode"
+            textSize = creditSize
+            setTextColor(Color.argb(220, 255, 43, 214))
+            gravity = Gravity.CENTER
+            maxLines = 2
+            setPadding(0, 0, 0, dp(1))
+            isClickable = true
+            setOnClickListener { openExternalUrl(ANDROIDCODE_URL) }
+            setOnLongClickListener {
+                openExternalUrl(GITHUB_URL)
+                true
+            }
+        }
+        addChild(creditTikTok, LinearLayout.LayoutParams.WRAP_CONTENT, gap)
+        addChild(creditMade, LinearLayout.LayoutParams.WRAP_CONTENT, 0)
 
         val dm = resources.displayMetrics
         val edge = panelEdge()
@@ -632,23 +940,29 @@ class AutoClickService : AccessibilityService() {
     private val hudUpdater = object : Runnable {
         override fun run() {
             updateHud()
-            handler.postDelayed(this, 500L)
+            handler.postDelayed(this, 400L)
         }
     }
 
     private fun addHudOverlay() {
         val view = TextView(this).apply {
-            textSize = 12f
+            textSize = 11.5f
             setTextColor(Neon.CYAN)
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding(dp(10), dp(6), dp(10), dp(6))
+            maxWidth = resources.displayMetrics.widthPixels - dp(24)
             background = Neon.card(this@AutoClickService, Color.argb(220, 8, 12, 24), Color.argb(130, 0, 229, 255), 12f)
+            isClickable = true
+            setOnClickListener {
+                tapFeedback(it)
+                showQuickTimingPopup()
+            }
         }
         val params = overlayParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             dp(12), dp(84),
-            touchable = false
+            touchable = true
         )
         runCatching { windowManager.addView(view, params) }
         hudView = view
@@ -658,32 +972,51 @@ class AutoClickService : AccessibilityService() {
     }
 
     private fun updateHudVisibility() {
-        hudView?.visibility = if (prefs().getBoolean(Keys.HUD, true)) View.VISIBLE else View.GONE
+        val visible = !uiClosed && prefs().getBoolean(Keys.HUD, true)
+        hudView?.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun hudTargetCps(): Double {
+        return if (currentMode() == Mode.MULTI_POINT && targets.isNotEmpty()) {
+            TargetStore.totalCps(targets, currentCps())
+        } else {
+            currentCps()
+        }
     }
 
     private fun realCps(): Double {
         if (!running) return 0.0
-        val now = SystemClock.uptimeMillis()
-        while (clickTimes.isNotEmpty() && now - clickTimes.peekFirst() > 1000L) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        while (clickTimes.isNotEmpty() && now - clickTimes.peekFirst() > 1_000_000_000L) {
             clickTimes.removeFirst()
         }
         val recent = clickTimes.size
-        val elapsed = ((now - sessionStart).coerceAtLeast(1L)).coerceAtMost(1000L)
-        return if (recent <= 0) 0.0 else recent * 1000.0 / elapsed
+        if (recent <= 0) return 0.0
+        val elapsed = (now - sessionStart).coerceIn(1L, 1_000_000_000L)
+        return recent * 1_000_000_000.0 / elapsed
     }
 
     private fun updateHud() {
         val hud = hudView ?: return
+        val target = hudTargetCps()
+        val targetText = ConfigUtil.formatCps(target)
         if (!running) {
-            hud.text = "READY · CPS 0.0 · Clicks 0 · 00:00"
+            val buttonNote = if (currentMode() == Mode.MULTI_POINT && targets.isNotEmpty()) " · ${targets.size} buttons" else ""
+            hud.text = "READY · Target $targetText CPS · Real 0.0 CPS$buttonNote"
             return
         }
-        val elapsed = (SystemClock.uptimeMillis() - sessionStart).coerceAtLeast(0L) / 1000L
+        val elapsed = (SystemClock.elapsedRealtimeNanos() - sessionStart).coerceAtLeast(0L) / 1_000_000_000L
         val mm = (elapsed / 60).toString().padStart(2, '0')
         val ss = (elapsed % 60).toString().padStart(2, '0')
-        val cps = realCps()
-        hud.text = "● REC  CPS ${String.format(java.util.Locale.US, "%.1f", cps)} · Clicks $totalClicks · $mm:$ss"
+        val real = realCps()
+        hud.text = "● REC · Target $targetText · Real ${ConfigUtil.formatCps(real)} CPS\nClicks $totalClicks · $mm:$ss"
     }
+
+    fun isRunningPublic(): Boolean = running
+
+    fun measuredCpsPublic(): Double = realCps()
+
+    fun targetCpsPublic(): Double = hudTargetCps()
 
     // =====================================================================
     // Floating settings & add-mode popup
@@ -777,9 +1110,9 @@ class AutoClickService : AccessibilityService() {
         val btnS = popupButton("Small 75%", size == OverlaySize.SMALL)
         val btnM = popupButton("Medium 100%", size == OverlaySize.MEDIUM)
         val btnL = popupButton("Large 130%", size == OverlaySize.LARGE)
-        btnS.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.SMALL).apply(); applySizeChange(); rebuildControlPanel() }
-        btnM.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.MEDIUM).apply(); applySizeChange(); rebuildControlPanel() }
-        btnL.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.LARGE).apply(); applySizeChange(); rebuildControlPanel() }
+        btnS.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.SMALL).apply(); applySizeChange(); rebuildMarkers(); rebuildControlPanel() }
+        btnM.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.MEDIUM).apply(); applySizeChange(); rebuildMarkers(); rebuildControlPanel() }
+        btnL.setOnClickListener { p.edit().putInt(Keys.OVERLAY_SIZE, OverlaySize.LARGE).apply(); applySizeChange(); rebuildMarkers(); rebuildControlPanel() }
         addRow(btnS, btnM, btnL)
 
         val opacity = p.getInt(Keys.OPACITY, 100).coerceIn(20, 100)
@@ -938,14 +1271,15 @@ class AutoClickService : AccessibilityService() {
         }
         addRow(modeBtn)
 
-        val addBtn = popupButton("Add +: ${AddMode.names[currentAddMode()].substringBefore('—').trim()}  ⟳")
-        addBtn.setOnClickListener {
-            val next = (currentAddMode() + 1) % 3
-            p.edit().putInt(Keys.ADD_MODE, next).apply()
-            addBtn.text = "Add +: ${AddMode.names[next].substringBefore('—').trim()}  ⟳"
-            toast("Add mode: ${AddMode.names[next]}")
-        }
-        addRow(addBtn)
+        val timingBtn = popupButton("⏱ Quick timing…")
+        timingBtn.setOnClickListener { showQuickTimingPopup() }
+        val addBtn = popupButton("＋ Multi-button presets…")
+        addBtn.setOnClickListener { showAddTargetPopup() }
+        addRow(timingBtn, addBtn)
+
+        val closeUiBtn = popupButton("✕ Close Floating UI…")
+        closeUiBtn.setOnClickListener { closeUiWithPicker() }
+        addRow(closeUiBtn)
 
         box.addView(popupLabel("Overlay"))
         val ghostBtn = popupButton("Ghost: ${if (p.getBoolean(Keys.GHOST, false)) "ON" else "OFF"}", p.getBoolean(Keys.GHOST, false))
@@ -972,7 +1306,7 @@ class AutoClickService : AccessibilityService() {
         centerBtn.setOnClickListener { centerTarget() }
         addRow(resetBtn, centerBtn)
 
-        val clearBtn = popupButton("Clear All Targets (${points.size})")
+        val clearBtn = popupButton("Clear All Targets (${targets.size})")
         clearBtn.setOnClickListener {
             closePopup()
             clearPoints()
@@ -1037,6 +1371,652 @@ class AutoClickService : AccessibilityService() {
         popupView = box
         popupParams = params
         popupKind = POPUP_ADD_MODE
+    }
+
+    private fun showAddTargetPopup() {
+        closePopup()
+        val p = prefs()
+        val current = currentCps()
+        val existingTargets = if (targets.isEmpty()) {
+            if (currentMode() == Mode.MULTI_POINT) 0.0 else 0.0
+        } else {
+            TargetStore.totalCps(targets, current)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Neon.card(this@AutoClickService, Color.argb(250, 9, 13, 28), Neon.MAGENTA, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "Add Click Buttons"
+            textSize = 15.5f
+            setTextColor(Neon.MAGENTA)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(popupLabel("Tap presets below. Every button can tap or scroll at its own CPS. Tap a numbered marker to edit it."))
+
+        fun addWide(v: TextView) {
+            box.addView(v, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) })
+        }
+
+        fun addTwo(a: TextView, b: TextView) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp1.marginEnd = dp(4)
+            row.addView(a, lp1)
+            val lp2 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            row.addView(b, lp2)
+            box.addView(row)
+        }
+
+        fun presetLabel(count: Int, cps: Double, action: String = "Tap"): String {
+            val add = count * cps
+            val all = existingTargets + add
+            return "$count × ${ConfigUtil.formatCps(cps)} CPS ($action)\n+${ConfigUtil.formatCps(add)} · all ${ConfigUtil.formatCps(all)} CPS"
+        }
+
+        fun presetButton(count: Int, cps: Double, action: Int = TargetAction.TAP, actionLabel: String = "Tap"): TextView {
+            val b = popupButton(presetLabel(count, cps, actionLabel))
+            b.setOnClickListener { addTargetsPreset(count, cps, action, actionLabel) }
+            return b
+        }
+
+        addTwo(
+            presetButton(1, 100.0),
+            presetButton(1, 500.0)
+        )
+        addTwo(
+            presetButton(5, 100.0),
+            presetButton(5, 500.0)
+        )
+        addTwo(
+            presetButton(1, current, TargetAction.TAP, "Tap"),
+            presetButton(1, current, TargetAction.SCROLL_DOWN, "Scroll ↓")
+        )
+
+        box.addView(popupLabel("Custom buttons / per-button CPS / action"))
+        val custom = popupButton("Open custom button editor in app…")
+        custom.setOnClickListener { openMainCustomTargets() }
+        addWide(custom)
+
+        val close = popupButton("Close")
+        close.setOnClickListener { closePopup() }
+        addWide(close)
+
+        val params = createPopupParams(dp(100))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_ADD_TARGET
+    }
+
+    private fun openMainCustomTargets() {
+        closePopup()
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .putExtra("open_targets", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+        } catch (_: Exception) {
+            toast("Open the Auto Clicker app to edit custom buttons")
+        }
+    }
+
+    private fun showTargetEditorPopup(index: Int) {
+        if (index !in targets.indices) {
+            closePopup()
+            toast("That button no longer exists")
+            return
+        }
+        closePopup()
+        val target = targets[index]
+        val defaultCps = currentCps()
+        val effective = TargetStore.cpsOf(target, defaultCps)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Neon.card(this@AutoClickService, Color.argb(250, 9, 13, 28), Neon.CYAN, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "Button ${index + 1} · (${target.x}, ${target.y})"
+            textSize = 15f
+            setTextColor(Neon.CYAN)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(popupLabel("${TargetAction.name(target.action)} · ${ConfigUtil.formatCps(effective)} CPS" +
+            (if (target.cps <= 0.0) " (follows global)" else "")))
+
+        fun addRow(vararg children: TextView) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            for (c in children) {
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                lp.marginEnd = dp(4)
+                row.addView(c, lp)
+            }
+            box.addView(row)
+        }
+
+        fun setAction(action: Int) {
+            if (index !in targets.indices) return
+            targets[index] = targets[index].copy(action = action)
+            saveTargets()
+            rebuildMarkers()
+            updateHud()
+            showTargetEditorPopup(index)
+        }
+
+        box.addView(popupLabel("Action for this button"))
+        val tapBtn = popupButton("Tap", target.action == TargetAction.TAP)
+        val upBtn = popupButton("Scroll ↑", target.action == TargetAction.SCROLL_UP)
+        val downBtn = popupButton("Scroll ↓", target.action == TargetAction.SCROLL_DOWN)
+        tapBtn.setOnClickListener { setAction(TargetAction.TAP) }
+        upBtn.setOnClickListener { setAction(TargetAction.SCROLL_UP) }
+        downBtn.setOnClickListener { setAction(TargetAction.SCROLL_DOWN) }
+        addRow(tapBtn, upBtn, downBtn)
+        val leftBtn = popupButton("Scroll ←", target.action == TargetAction.SCROLL_LEFT)
+        val rightBtn = popupButton("Scroll →", target.action == TargetAction.SCROLL_RIGHT)
+        leftBtn.setOnClickListener { setAction(TargetAction.SCROLL_LEFT) }
+        rightBtn.setOnClickListener { setAction(TargetAction.SCROLL_RIGHT) }
+        addRow(leftBtn, rightBtn)
+
+        box.addView(popupLabel("CPS for this button (tap to adjust)"))
+        val q1 = popupButton("100")
+        val q2 = popupButton("300")
+        val q3 = popupButton("500")
+        val q4 = popupButton("1000", ConfigUtil.formatCps(effective) == "1000")
+        q1.setOnClickListener { changeTargetCps(index, 100.0) }
+        q2.setOnClickListener { changeTargetCps(index, 300.0) }
+        q3.setOnClickListener { changeTargetCps(index, 500.0) }
+        q4.setOnClickListener { changeTargetCps(index, 1000.0) }
+        addRow(q1, q2, q3, q4)
+
+        val d1 = popupButton("-100")
+        val d2 = popupButton("-10")
+        val d3 = popupButton("+10")
+        val d4 = popupButton("+100")
+        d1.setOnClickListener { changeTargetCps(index, (effective - 100.0).coerceAtLeast(0.1)) }
+        d2.setOnClickListener { changeTargetCps(index, (effective - 10.0).coerceAtLeast(0.1)) }
+        d3.setOnClickListener { changeTargetCps(index, effective + 10.0) }
+        d4.setOnClickListener { changeTargetCps(index, effective + 100.0) }
+        addRow(d1, d2, d3, d4)
+
+        val globalBtn = popupButton("Use global CPS (${ConfigUtil.formatCps(defaultCps)})")
+        val deleteBtn = popupButton("Delete button", false)
+        deleteBtn.setTextColor(Neon.RED)
+        globalBtn.setOnClickListener { changeTargetCps(index, 0.0) }
+        deleteBtn.setOnClickListener { removeTargetAt(index) }
+        addRow(globalBtn, deleteBtn)
+
+        val close = popupButton("Close")
+        close.setOnClickListener { closePopup() }
+        box.addView(close, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
+        val params = createPopupParams(dp(100))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_TARGET_EDIT
+    }
+
+    private fun ensureAdvancedGate(
+        cps: Double,
+        intervalNs: Double,
+        unitIndex: Int,
+        reason: String,
+        onPass: () -> Unit
+    ) {
+        val needs = Advanced.needsVerification(cps, intervalNs, unitIndex, cps)
+        if (!needs || Advanced.isAllowed(this, prefs())) {
+            onPass()
+            return
+        }
+        showVerificationPopup(reason, onPass)
+    }
+
+    private fun showVerificationPopup(reason: String, onPass: () -> Unit) {
+        closePopup()
+        verifyAction = onPass
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = Neon.card(this@AutoClickService, Color.argb(250, 10, 14, 30), Neon.AMBER, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "⚠ Advanced verification"
+            textSize = 16f
+            setTextColor(Neon.AMBER)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(popupLabel(reason))
+        box.addView(popupLabel("This phone was not detected as an advanced high-refresh device. High CPS and ns / ps / fs units need your confirmation.\n\nAndroid may ignore or queue gestures; use Target vs Real CPS to judge what your phone actually does. You can stop at any time."))
+        val ok = popupButton("✓ Verify & continue", true)
+        ok.setOnClickListener {
+            val action = verifyAction
+            verifyAction = null
+            prefs().edit().putBoolean(Keys.ADVANCED_VERIFIED, true).apply()
+            LogTail.add("Advanced verification completed")
+            closePopup()
+            toast("Advanced timing verified")
+            action?.invoke()
+        }
+        val cancel = popupButton("Cancel")
+        cancel.setOnClickListener {
+            verifyAction = null
+            closePopup()
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lp1.marginEnd = dp(4)
+        row.addView(cancel, lp1)
+        row.addView(ok, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(row)
+        val params = createPopupParams(dp(100))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_VERIFY
+    }
+
+    // =====================================================================
+    // Close UI + remembered reopen affordance
+    // =====================================================================
+
+    fun closeUiWithPicker() {
+        if (uiClosed) return
+        stopClicking()
+        closePopup()
+        val current = prefs().getInt(Keys.REOPEN_METHOD, ReopenMethod.BUBBLE)
+            .coerceIn(0, ReopenMethod.names.size - 1)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Neon.card(this@AutoClickService, Color.argb(252, 9, 13, 28), Neon.CYAN, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "Close floating UI"
+            textSize = 16f
+            setTextColor(Neon.CYAN)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(popupLabel("How should the menu come back? Your choice is remembered. Start/Stop also stops before closing."))
+        for (i in ReopenMethod.names.indices) {
+            val b = popupButton("${ReopenMethod.names[i]}${if (i == current) "  ✓" else ""}\n${ReopenMethod.descriptions[i]}", i == current)
+            b.setOnClickListener {
+                prefs().edit().putInt(Keys.REOPEN_METHOD, i).apply()
+                closePopup()
+                closeUi()
+            }
+            box.addView(b, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) })
+        }
+        val cancel = popupButton("Cancel")
+        cancel.setOnClickListener { closePopup() }
+        box.addView(cancel, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        val params = createPopupParams(dp(80))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_REOPEN
+    }
+
+    private fun closeUi() {
+        if (uiClosed) return
+        stopClicking()
+        if (recorderView != null) removeRecorder()
+        closePopup()
+        uiClosed = true
+        prefs().edit().putBoolean(Keys.UI_CLOSED, true).apply()
+        hideMainUiForClosed()
+        applyClickThrough(false)
+        showRestoreAffordance(false)
+        val m = prefs().getInt(Keys.REOPEN_METHOD, ReopenMethod.BUBBLE).coerceIn(0, ReopenMethod.names.size - 1)
+        LogTail.add("UI closed · reopen method=${ReopenMethod.names[m]}")
+    }
+
+    private fun hideMainUiForClosed() {
+        targetView?.visibility = View.GONE
+        markers.forEach { it.view.visibility = View.GONE }
+        controlPanel?.visibility = View.GONE
+        hudView?.visibility = View.GONE
+    }
+
+    fun restoreUiFromOutside() {
+        if (uiClosed) restoreUi()
+    }
+
+    private fun restoreUi() {
+        if (!uiClosed) return
+        uiClosed = false
+        prefs().edit().putBoolean(Keys.UI_CLOSED, false).apply()
+        clearRestoreAffordance()
+        val dm = resources.displayMetrics
+        if (targetView == null) {
+            computeSizes()
+            addTargetOverlay()
+        } else {
+            targetView?.visibility = View.VISIBLE
+            targetParams?.let { params ->
+                val half = targetSize / 2
+                params.x = params.x.coerceIn(0, max(0, dm.widthPixels - targetSize))
+                params.y = params.y.coerceIn(0, max(0, dm.heightPixels - targetSize))
+                targetView?.let { runCatching { windowManager.updateViewLayout(it, params) } }
+            }
+        }
+        if (controlPanel == null) rebuildControlPanel() else {
+            controlPanel?.visibility = View.VISIBLE
+            controlParams?.let { params ->
+                val w = if (controlPanel!!.width > 0) controlPanel!!.width else params.width
+                params.x = if (currentPanelSide() == PanelSide.LEFT) panelEdge() else max(panelEdge(), dm.widthPixels - w - panelEdge())
+                params.y = params.y.coerceIn(panelEdge(), max(panelEdge(), dm.heightPixels - dp(120)))
+                controlPanel?.let { runCatching { windowManager.updateViewLayout(it, params) } }
+            }
+        }
+        rebuildMarkers()
+        if (hudView == null) addHudOverlay() else updateHudVisibility()
+        applyOverlayAlpha()
+        applyClickThrough(false)
+        updateControlLook()
+        updateHud()
+        toast("Floating UI restored")
+        LogTail.add("UI restored")
+    }
+
+    private fun showRestoreAffordance(silent: Boolean) {
+        val method = prefs().getInt(Keys.REOPEN_METHOD, ReopenMethod.BUBBLE)
+            .coerceIn(0, ReopenMethod.names.size - 1)
+        when (method) {
+            ReopenMethod.BUBBLE -> {
+                showBubble()
+                if (!silent) toast("UI closed — tap the floating AC bubble to restore")
+            }
+            ReopenMethod.VOLUME -> {
+                if (!silent) toast("UI closed — press Volume + or − to restore")
+            }
+            ReopenMethod.NOTIFICATION -> {
+                val canNotify = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                } else true
+                if (canNotify) {
+                    showRestoreNotification()
+                    if (!silent) toast("UI closed — tap the notification to restore")
+                } else {
+                    showBubble()
+                    if (!silent) toast("Notification permission missing — floating bubble used instead")
+                    LogTail.add("Notification reopen unavailable (permission) — bubble fallback")
+                }
+            }
+            ReopenMethod.SHAKE -> {
+                if (startShakeListener()) {
+                    if (!silent) toast("UI closed — shake phone to restore")
+                } else {
+                    showBubble()
+                    if (!silent) toast("No accelerometer — floating bubble used instead")
+                    LogTail.add("Shake reopen unavailable — bubble fallback")
+                }
+            }
+        }
+    }
+
+    private fun showBubble() {
+        if (bubbleView != null) return
+        val size = dp(54)
+        val dm = resources.displayMetrics
+        val view = TextView(this).apply {
+            text = "AC"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = Neon.oval(this@AutoClickService, Neon.CYAN, Color.rgb(0, 82, 122))
+            elevation = dp(8).toFloat()
+        }
+        val x = (dm.widthPixels - size - dp(8)).coerceAtLeast(0)
+        val y = (dm.heightPixels * 0.32).toInt().coerceIn(0, max(0, dm.heightPixels - size))
+        val params = overlayParams(size, size, x, y, touchable = true)
+        makeClickableDraggable(
+            view = view,
+            params = params,
+            onTap = { restoreUi() },
+            onMoved = {
+                val d = resources.displayMetrics
+                params.x = params.x.coerceIn(0, max(0, d.widthPixels - size))
+                params.y = params.y.coerceIn(0, max(0, d.heightPixels - size))
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+        )
+        runCatching { windowManager.addView(view, params) }
+        bubbleView = view
+        bubbleParams = params
+    }
+
+    private fun removeBubbleView() {
+        bubbleView?.let { runCatching { windowManager.removeView(it) } }
+        bubbleView = null
+        bubbleParams = null
+    }
+
+    private fun showRestoreNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                RESTORE_CHANNEL_ID,
+                "Hidden AutoClicker controls",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Tap to restore the floating AutoClicker UI" }
+            nm.createNotificationChannel(channel)
+            val intent = Intent(this, ReopenReceiver::class.java).setAction(ACTION_REOPEN)
+            val pi = PendingIntent.getBroadcast(
+                this,
+                4202,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = Notification.Builder(this, RESTORE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle("AutoClicker controls hidden")
+                .setContentText("Tap to restore the floating menu")
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .build()
+            nm.notify(RESTORE_NOTIFICATION_ID, notif)
+            restoreNotificationShown = true
+        } catch (_: Exception) {
+            showBubble()
+        }
+    }
+
+    private fun cancelRestoreNotification() {
+        if (!restoreNotificationShown) return
+        restoreNotificationShown = false
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(RESTORE_NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startShakeListener(): Boolean {
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
+        stopShakeListener()
+        lastAccel = 0f
+        lastShakeAt = 0L
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                if (!uiClosed || event == null) return
+                val x = event.values.getOrElse(0) { 0f }
+                val y = event.values.getOrElse(1) { 0f }
+                val z = event.values.getOrElse(2) { 0f }
+                val g = sqrt(x * x + y * y + z * z)
+                if (lastAccel == 0f) {
+                    lastAccel = g
+                    return
+                }
+                val delta = abs(g - lastAccel)
+                lastAccel = g
+                if (delta > 10.5f) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastShakeAt > 900L) {
+                        lastShakeAt = now
+                        LogTail.add("Shake detected — restoring UI")
+                        restoreUi()
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        return try {
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            sensorManager = sm
+            shakeListener = listener
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+
+    private fun stopShakeListener() {
+        shakeListener?.let { l -> runCatching { sensorManager?.unregisterListener(l) } }
+        shakeListener = null
+        sensorManager = null
+    }
+
+    private fun clearRestoreAffordance() {
+        removeBubbleView()
+        cancelRestoreNotification()
+        stopShakeListener()
+    }
+
+    private fun showQuickTimingPopup() {
+        closePopup()
+        val cfg = AppConfig.from(prefs())
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = Neon.card(this@AutoClickService, Color.argb(250, 9, 13, 28), Neon.CYAN, 20f)
+            elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "⏱ Quick timing"
+            textSize = 15.5f
+            setTextColor(Neon.CYAN)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        box.addView(popupLabel(
+            "Now: ${TimeUnits.formatUnit(cfg.intervalNs, cfg.unitIndex)} · ${ConfigUtil.formatCps(cfg.cps)} CPS\n" +
+                TimeUnits.describeConversions(cfg.intervalNs)
+        ))
+        fun addWide(v: TextView) {
+            box.addView(v, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) })
+        }
+        fun row2(a: TextView, b: TextView) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            val lp1 = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp1.marginEnd = dp(4)
+            row.addView(a, lp1)
+            row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(row)
+        }
+        fun cpsButton(c: Double): TextView {
+            val b = popupButton("${ConfigUtil.formatCps(c)} CPS")
+            b.setOnClickListener { applyQuickTimingCps(c) }
+            return b
+        }
+        row2(cpsButton(10.0), cpsButton(100.0))
+        row2(cpsButton(500.0), cpsButton(1000.0))
+        val custom = popupButton("Type a custom value in the app…")
+        custom.setOnClickListener {
+            closePopup()
+            try {
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .putExtra("open_timing", true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            } catch (_: Exception) {
+                toast("Open the Auto Clicker app to type a custom timing")
+            }
+        }
+        addWide(custom)
+        val close = popupButton("Close")
+        close.setOnClickListener { closePopup() }
+        addWide(close)
+        val params = createPopupParams(dp(100))
+        windowManager.addView(box, params)
+        popupView = box
+        popupParams = params
+        popupKind = POPUP_ADD_TARGET
+    }
+
+    private fun applyQuickTimingCps(cps: Double) {
+        val safeCps = cps.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        val ns = TimeUnits.intervalFor(safeCps)
+        val unit = TimeUnits.bestUnitForNs(ns)
+        val value = ConfigUtil.formatValue(TimeUnits.fromNs(ns, unit))
+        ensureAdvancedGate(
+            safeCps, ns, unit,
+            "Set timing to ${ConfigUtil.formatCps(safeCps)} CPS"
+        ) {
+            val p = prefs()
+            val cfg = AppConfig.from(p)
+            cfg.copy(
+                intervalNs = ns,
+                valueText = value,
+                unitIndex = unit,
+                cps = safeCps
+            ).applyTo(p)
+            closePopup()
+            updateHud()
+            updateControlLook()
+            LogTail.add("Quick timing set: ${ConfigUtil.formatCps(safeCps)} CPS")
+            toast("Timing: ${TimeUnits.formatUnit(ns, unit)} · ${ConfigUtil.formatCps(safeCps)} CPS")
+        }
     }
 
     private fun applyModeUi() {
@@ -1297,12 +2277,22 @@ class AutoClickService : AccessibilityService() {
         recorderParams = null
         recorderType = -1
     }
-
     // =====================================================================
     // Volume shortcuts
     // =====================================================================
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (uiClosed) {
+            val method = prefs().getInt(Keys.REOPEN_METHOD, ReopenMethod.BUBBLE)
+                .coerceIn(0, ReopenMethod.names.size - 1)
+            if (method == ReopenMethod.VOLUME && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+                LogTail.add("Volume button pressed — restoring UI")
+                restoreUi()
+                return true
+            }
+            return super.onKeyEvent(event)
+        }
         if (!prefs().getBoolean(Keys.VOLUME_SHORTCUT, true)) return super.onKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
@@ -1323,14 +2313,15 @@ class AutoClickService : AccessibilityService() {
     }
 
     // =====================================================================
-    // Click engine
+    // Click engine (nanosecond deadlines, per-target schedules)
     // =====================================================================
 
-    private fun jitteredInterval(base: Long): Long {
+    private fun jitteredIntervalNs(baseNs: Double): Double {
+        val safe = baseNs.coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
         val jitter = currentJitter()
-        if (jitter <= 0) return base
+        if (jitter <= 0) return safe
         val factor = 1.0 + (Random.nextDouble() * 2.0 - 1.0) * (jitter / 100.0)
-        return (base * factor).roundToLong().coerceAtLeast(1L)
+        return (safe * factor).coerceAtLeast(TimeUnits.MIN_INTERVAL_NS)
     }
 
     private fun toggleRunning() {
@@ -1340,7 +2331,19 @@ class AutoClickService : AccessibilityService() {
     private fun startClicking() {
         if (running) return
         val p = prefs()
+        val cfg = AppConfig.from(p)
         val mode = currentMode()
+        val maxTargetCps = if (mode == Mode.MULTI_POINT && targets.isNotEmpty()) {
+            TargetStore.maxTargetCps(targets, cfg.cps)
+        } else 0.0
+        val peakCps = maxOf(cfg.cps, maxTargetCps)
+        if (Advanced.needsVerification(peakCps, cfg.intervalNs, cfg.unitIndex, maxTargetCps) &&
+            !Advanced.isAllowed(this, p)) {
+            showVerificationPopup(Advanced.reason(peakCps, cfg.intervalNs, cfg.unitIndex, maxTargetCps)) {
+                startClicking()
+            }
+            return
+        }
         if (mode == Mode.MACRO) {
             macroStrokes = MacroUtil.parse(p.getString(Keys.MACRO, ""))
             macroIndex = 0
@@ -1365,7 +2368,8 @@ class AutoClickService : AccessibilityService() {
         clickTimes.clear()
         pointIndex = 0
         burstBudget = 0.0
-        sessionStart = SystemClock.uptimeMillis()
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        sessionStart = nowNs
         macroIndex = 0
         pixelBaseline = null
         pixelTriggered = false
@@ -1375,16 +2379,30 @@ class AutoClickService : AccessibilityService() {
             val c = cursorCenter()
             buildShapePoints(p.getInt(Keys.SHAPE, 0), c.x, c.y, p.getInt(Keys.SHAPE_SIZE, 200))
         } else emptyList()
+        nextDeadlineNs = nowNs.toDouble()
+        lastBatchNs = nowNs
+        batchCarry = 0.0
+        gestureBusyUntilNs = 0L
+        targetDueValid = false
+        if (mode == Mode.MULTI_POINT && targets.isNotEmpty()) {
+            initTargetSchedule(nowNs.toDouble())
+        }
         applyClickThrough(true)
         updateControlLook()
         updateHud()
         handler.removeCallbacks(tickRunnable)
         handler.removeCallbacks(pixelSampler)
-        val firstDelay = if (mode == Mode.MACRO && macroStrokes.isNotEmpty()) macroStrokes[0].delayMs else 0L
-        handler.postDelayed(tickRunnable, firstDelay.coerceAtLeast(0L))
+        val firstDelay = if (mode == Mode.MACRO && macroStrokes.isNotEmpty()) {
+            macroStrokes[0].delayMs.coerceAtLeast(0L)
+        } else 0L
+        if (firstDelay > 0L) {
+            nextDeadlineNs = nowNs.toDouble() + firstDelay * 1_000_000.0
+        }
+        handler.postDelayed(tickRunnable, firstDelay)
         if (p.getBoolean(Keys.TRIGGER_ENABLED, false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             handler.post(pixelSampler)
         }
+        LogTail.add("Clicking started · ${Mode.names[mode]} · target ${ConfigUtil.formatCps(peakCps)} CPS")
     }
 
     private fun stopClicking() {
@@ -1393,19 +2411,21 @@ class AutoClickService : AccessibilityService() {
         handler.removeCallbacks(tickRunnable)
         handler.removeCallbacks(pixelSampler)
         burstBudget = 0.0
+        targetDueValid = false
         applyClickThrough(false)
         updateControlLook()
         updateHud()
+        LogTail.add("Clicking stopped · clicks=$totalClicks")
     }
 
-    private fun autoStopReached(now: Long): Boolean {
+    private fun autoStopReached(nowNs: Long): Boolean {
         val maxCycles = currentMaxCycles()
         if (maxCycles > 0 && cyclesDone >= maxCycles) {
             toast("Auto-stop: $maxCycles cycles completed")
             return true
         }
         val maxSeconds = prefs().getInt(Keys.MAX_SECONDS, 0).coerceAtLeast(0)
-        if (maxSeconds > 0 && now - sessionStart >= maxSeconds * 1000L) {
+        if (maxSeconds > 0 && (nowNs - sessionStart).toDouble() >= maxSeconds * 1_000_000_000.0) {
             toast("Auto-stop: timer finished")
             return true
         }
@@ -1419,106 +2439,219 @@ class AutoClickService : AccessibilityService() {
     private fun isTapLike(mode: Int): Boolean =
         mode == Mode.SINGLE_TAP || mode == Mode.MULTI_POINT || mode == Mode.BURST
 
+    private fun scheduleWaitMs(deadlineNs: Double): Long {
+        val now = SystemClock.elapsedRealtimeNanos().toDouble()
+        val wait = kotlin.math.ceil((deadlineNs - now) / 1_000_000.0).toLong()
+        return wait.coerceIn(1L, 60_000L)
+    }
+
+    private fun maybeMicroPauseNs(nextNs: Double): Double {
+        if (!currentMicroPause()) return nextNs
+        if (currentCps() > 1000.0) return nextNs
+        if (Random.nextInt(100) < 4) {
+            return nextNs + Random.nextLong(60L, 240L) * 1_000_000.0
+        }
+        return nextNs
+    }
+
+    private fun initTargetSchedule(nowNs: Double) {
+        if (targets.isEmpty()) {
+            targetDueValid = false
+            return
+        }
+        val cfgCps = currentCps()
+        val count = min(safeTargetCount(), TargetStore.MAX_TARGETS)
+        for (i in 0 until count) {
+            val cps = TargetStore.cpsOf(targets[i], cfgCps)
+            targetNextDueNs[i] = nowNs
+        }
+        targetDueValid = true
+        gestureBusyUntilNs = 0L
+    }
+
+    private fun safeTargetCount(): Int = min(targets.size, TargetStore.MAX_TARGETS)
+
+    private fun runTargetTick(nowNs: Double): Long {
+        if (targets.isEmpty()) {
+            targetDueValid = false
+            return 100L
+        }
+        if (!targetDueValid) initTargetSchedule(nowNs)
+        val cfgCps = currentCps()
+        var dispatched = 0
+        val maxPerTick = 64
+        while (running && dispatched < maxPerTick) {
+            var best = -1
+            var bestDue = Double.MAX_VALUE
+            val count = safeTargetCount()
+            for (i in 0 until count) {
+                val due = targetNextDueNs[i]
+                if (due < bestDue) {
+                    bestDue = due
+                    best = i
+                }
+            }
+            if (best < 0 || bestDue > nowNs) break
+            val target = targets[best]
+            val cps = TargetStore.cpsOf(target, cfgCps)
+            val interval = TimeUnits.intervalFor(cps)
+            if (bestDue < nowNs - max(interval * 32.0, 30_000_000.0)) {
+                targetNextDueNs[best] = nowNs + interval
+                continue
+            }
+            dispatchTargetAction(target, cps)
+            cyclesDone++
+            dispatched++
+            targetNextDueNs[best] = bestDue + jitteredIntervalNs(interval)
+            if (currentMaxCycles() > 0 && cyclesDone >= currentMaxCycles()) break
+        }
+        var earliest = Double.MAX_VALUE
+        val count = safeTargetCount()
+        for (i in 0 until count) {
+            if (targetNextDueNs[i] < earliest) earliest = targetNextDueNs[i]
+        }
+        if (earliest == Double.MAX_VALUE) return 100L
+        return scheduleWaitMs(earliest)
+    }
+
+    private fun dispatchTargetAction(target: ClickTarget, cps: Double) {
+        val base = jitterPoint(clampPt(target.x, target.y))
+        if (target.action == TargetAction.TAP) {
+            dispatchTapAt(base, tapDuration(cps > 1000.0))
+        } else {
+            dispatchSwipeAt(base, TargetAction.scrollDirection(target.action), SCROLL_GESTURE_MS, false)
+        }
+        recordClicks(1)
+    }
+
+    private fun dispatchSwipeAt(c: Pt, dir: Int, durMs: Long, curved: Boolean) {
+        val (start, end) = swipeEndpoints(c, dir)
+        val path = Path().apply { moveTo(start.x.toFloat(), start.y.toFloat()) }
+        if (curved) {
+            val dx = (end.x - start.x).toDouble()
+            val dy = (end.y - start.y).toDouble()
+            val len = max(1.0, sqrt(dx * dx + dy * dy))
+            val mx = (start.x + end.x) / 2.0
+            val my = (start.y + end.y) / 2.0
+            val sign = if (Random.nextBoolean()) 1.0 else -1.0
+            val bend = len * 0.18 * sign
+            val cx = mx + (-dy / len) * bend
+            val cy = my + (dx / len) * bend
+            path.quadTo(cx.toFloat(), cy.toFloat(), end.x.toFloat(), end.y.toFloat())
+        } else {
+            path.lineTo(end.x.toFloat(), end.y.toFloat())
+        }
+        val dur = durMs.coerceIn(1L, 30000L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
+        runCatching {
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
+    }
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!running) return
-            val now = SystemClock.uptimeMillis()
-            if (autoStopReached(now)) {
+            val nowNs = SystemClock.elapsedRealtimeNanos()
+            if (autoStopReached(nowNs)) {
                 stopClicking()
                 return
             }
-            val mode = currentMode()
-            val cps = currentCps()
             if (pixelGateBlocks()) {
                 handler.postDelayed(this, 45L)
                 return
             }
-            if (isTapLike(mode) && cps > 1000) {
-                burstBudget += cps / 1000.0
-                var n = floor(burstBudget).toInt()
-                if (n > 12) n = 12
-                burstBudget -= n.toDouble()
-                if (n < 1) n = 1
-                var i = 0
-                while (i < n && running) {
-                    performTapLike(mode, highSpeed = true)
-                    cyclesDone++
-                    i++
-                    if (currentMaxCycles() > 0 && cyclesDone >= currentMaxCycles()) break
-                }
-                if (autoStopReached(SystemClock.uptimeMillis())) {
-                    stopClicking()
-                    return
-                }
-                handler.postDelayed(this, 1L)
+            val nowD = nowNs.toDouble()
+            val mode = currentMode()
+            val waitMs = if (mode == Mode.MULTI_POINT && targets.isNotEmpty()) {
+                runTargetTick(nowD)
             } else {
-                val interval = jitteredInterval(currentIntervalMs())
-                val delay = performMainAction(mode, interval)
-                if (autoStopReached(SystemClock.uptimeMillis())) {
-                    stopClicking()
-                    return
-                }
-                handler.postDelayed(this, delay.coerceAtLeast(1L))
+                runSingleTick(mode, nowD)
             }
+            if (!running) return
+            if (autoStopReached(SystemClock.elapsedRealtimeNanos())) {
+                stopClicking()
+                return
+            }
+            handler.postDelayed(this, waitMs.coerceAtLeast(1L))
         }
     }
 
-    private fun performMainAction(mode: Int, interval: Long): Long {
-        cyclesDone++
-        val delay = when (mode) {
-            Mode.SINGLE_TAP, Mode.MULTI_POINT, Mode.BURST -> {
-                performTapLike(mode, highSpeed = false)
-                interval
+    private fun runSingleTick(mode: Int, nowNs: Double): Long {
+        val p = prefs()
+        val intervalNs = currentIntervalNs().coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
+        val tapLike = isTapLike(mode)
+        val cps = currentCps()
+        if (tapLike) {
+            if (nextDeadlineNs < nowNs - max(intervalNs * 32.0, 25_000_000.0)) {
+                nextDeadlineNs = nowNs + intervalNs
             }
+            var dispatched = 0
+            val maxPerTick = 64
+            while (running && dispatched < maxPerTick && nextDeadlineNs <= nowNs) {
+                performTapLike(mode, cps > 1000.0)
+                cyclesDone++
+                dispatched++
+                if (currentMaxCycles() > 0 && cyclesDone >= currentMaxCycles()) break
+                nextDeadlineNs += jitteredIntervalNs(intervalNs)
+            }
+            if (dispatched > 0) nextDeadlineNs = maybeMicroPauseNs(nextDeadlineNs)
+            if (nextDeadlineNs <= nowNs) {
+                nextDeadlineNs = nowNs + intervalNs
+            }
+            return scheduleWaitMs(nextDeadlineNs)
+        }
+        // Gesture modes: swipe, draw, hold, pinch, scroll, shape, macro.
+        if (nextDeadlineNs <= nowNs) {
+            val stepMs = performModeStep(mode)
+            cyclesDone++
+            if (mode == Mode.MACRO) {
+                val delay = max(1L, stepMs)
+                nextDeadlineNs = nowNs + delay * 1_000_000.0
+            } else {
+                val busyUntil = nowNs + max(0L, stepMs + 2L) * 1_000_000.0
+                val byInterval = nextDeadlineNs + jitteredIntervalNs(intervalNs)
+                nextDeadlineNs = maybeMicroPauseNs(max(byInterval, busyUntil))
+            }
+        }
+        return scheduleWaitMs(nextDeadlineNs)
+    }
+
+    private fun performModeStep(mode: Int): Long {
+        val p = prefs()
+        return when (mode) {
             Mode.SWIPE -> {
                 dispatchSwipeGesture()
-                max(interval, prefs().getLong(Keys.SWIPE_MS, 300L).coerceIn(50L, 5000L) + 40L)
+                p.getLong(Keys.SWIPE_MS, 300L).coerceIn(50L, 5000L)
             }
-            Mode.DRAW -> {
-                val d = dispatchDrawPath()
-                max(interval, d + 30L)
-            }
+            Mode.DRAW -> dispatchDrawPath()
             Mode.HOLD -> {
-                val d = prefs().getInt(Keys.HOLD_MS, 800).coerceIn(20, 10000).toLong()
+                val d = p.getInt(Keys.HOLD_MS, 800).coerceIn(20, 10000).toLong()
                 dispatchHoldGesture(d)
-                max(interval, d + 30L)
+                d
             }
             Mode.PINCH -> {
                 dispatchPinch()
-                max(interval, PINCH_GESTURE_MS + 40L)
+                PINCH_GESTURE_MS
             }
             Mode.AUTO_SCROLL -> {
                 dispatchScrollGesture()
-                max(interval, SCROLL_GESTURE_MS + 30L)
+                SCROLL_GESTURE_MS
             }
-            Mode.SHAPE -> {
-                val d = dispatchShape()
-                max(interval, d + 30L)
-            }
+            Mode.SHAPE -> dispatchShape()
             Mode.MACRO -> dispatchMacroStep()
             else -> {
-                performTapLike(Mode.SINGLE_TAP, highSpeed = false)
-                interval
+                performTapLike(Mode.SINGLE_TAP, false)
+                0L
             }
         }
-        return maybeMicroPause(delay)
-    }
-
-    private fun maybeMicroPause(delay: Long): Long {
-        if (!currentMicroPause()) return delay
-        if (currentCps() > 1000) return delay
-        if (Random.nextInt(100) < 4) {
-            return delay + Random.nextLong(60L, 240L)
-        }
-        return delay
     }
 
     private fun recordClicks(n: Int) {
         totalClicks += n
-        val now = SystemClock.uptimeMillis()
+        val now = SystemClock.elapsedRealtimeNanos()
         repeat(n) {
             clickTimes.addLast(now)
-            if (clickTimes.size > 3000) clickTimes.removeFirst()
+            while (clickTimes.size > 100000) clickTimes.removeFirst()
         }
     }
 
@@ -1534,7 +2667,7 @@ class AutoClickService : AccessibilityService() {
     }
 
     private fun tapDuration(highSpeed: Boolean): Long {
-        if (highSpeed || currentCps() > 1000) return 1L
+        if (highSpeed || currentCps() > 1000.0) return 1L
         val base = TAP_GESTURE_MS
         val j = currentDurationJitter()
         if (j <= 0) return base
@@ -1551,29 +2684,7 @@ class AutoClickService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    private fun dispatchParallelTaps(targets: List<Pt>) {
-        if (targets.isEmpty()) return
-        val builder = GestureDescription.Builder()
-        val dur = tapDuration(false)
-        val limit = min(targets.size, 10)
-        for (i in 0 until limit) {
-            val p = targets[i]
-            val path = Path().apply { moveTo(p.x.toFloat(), p.y.toFloat()) }
-            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, dur))
-        }
-        runCatching {
-            dispatchGesture(builder.build(), null, null)
-        }
-    }
-
     private fun performTapLike(mode: Int, highSpeed: Boolean) {
-        val cps = currentCps()
-        if (mode == Mode.MULTI_POINT && currentAddMode() == AddMode.SMART && cps > 100 && points.isNotEmpty()) {
-            val targets = points.take(10).map { jitterPoint(it) }
-            dispatchParallelTaps(targets)
-            recordClicks(targets.size)
-            return
-        }
         when (mode) {
             Mode.SINGLE_TAP -> {
                 val t = jitterPoint(cursorCenter())
@@ -1581,20 +2692,18 @@ class AutoClickService : AccessibilityService() {
                 recordClicks(1)
             }
             Mode.MULTI_POINT -> {
-                val base = if (points.isNotEmpty()) points[pointIndex % points.size] else cursorCenter()
-                if (points.isNotEmpty()) pointIndex = (pointIndex + 1) % points.size
-                val t = jitterPoint(base)
+                // Reached only when no targets exist: tap the crosshair.
+                val t = jitterPoint(cursorCenter())
                 dispatchTapAt(t, tapDuration(highSpeed))
                 recordClicks(1)
             }
             Mode.BURST -> {
+                val base = cursorCenter()
                 if (highSpeed) {
-                    val t = jitterPoint(cursorCenter())
+                    val t = jitterPoint(base)
                     dispatchTapAt(t, 1L)
                     recordClicks(1)
                 } else {
-                    val base = if (points.isNotEmpty()) points[pointIndex % points.size] else cursorCenter()
-                    if (points.isNotEmpty()) pointIndex = (pointIndex + 1) % points.size
                     val count = prefs().getInt(Keys.BURST_COUNT, 2).coerceIn(2, 3)
                     val dur = tapDuration(false)
                     for (i in 0 until count) {
@@ -1615,6 +2724,7 @@ class AutoClickService : AccessibilityService() {
             }
         }
     }
+
 
     private fun dispatchHoldGesture(durMs: Long) {
         val t = jitterPoint(cursorCenter())

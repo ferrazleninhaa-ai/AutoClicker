@@ -13,6 +13,7 @@
         android:padding="18dp">
 
         <TextView
+            android:id="@+id/headerTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="AUTO CLICKER PRO"
@@ -24,9 +25,9 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="100X · 1–9,000 CPS · 10 modes · Dark Neon"
+            android:text="v1.3.0 · Real units ns→wk · Multi-button targets · Dark Neon"
             android:textColor="#FF2BD6"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -50,9 +51,9 @@
             android:textColor="#041018"
             android:textStyle="bold" />
 
-        <!-- ===== Interval + CPS card ===== -->
+        <!-- ===== Advanced timing / live measured CPS ===== -->
         <LinearLayout
-            android:id="@+id/cpsCard"
+            android:id="@+id/advancedCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
@@ -62,7 +63,80 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Interval &amp; CPS"
+                android:text="Advanced Timing &amp; Real CPS"
+                android:textColor="#00E5FF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/advancedStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Advanced mode: checking…"
+                android:textColor="#E8F7FF"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/measuredCpsText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:text="Target — CPS · Real — CPS"
+                android:textColor="#39FF88"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/quickTimingButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Quick timing…"
+                    android:textColor="#041018"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/verifyAdvancedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:text="Verify advanced"
+                    android:textColor="#E8F7FF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="CPS above 300 and ns / ps / fs units need advanced verification. The HUD shows Target vs measured Real CPS."
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- ===== Interval + CPS card ===== -->
+        <LinearLayout
+            android:id="@+id/cpsCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Interval &amp; CPS (real units)"
                 android:textColor="#00E5FF"
                 android:textSize="17sp"
                 android:textStyle="bold" />
@@ -82,7 +156,7 @@
                     android:backgroundTint="#00E5FF"
                     android:hint="100"
                     android:inputType="numberDecimal"
-                    android:maxLength="12"
+                    android:maxLength="16"
                     android:textColor="#E8F7FF"
                     android:textColorHint="#5B6B88"
                     android:textSize="18sp" />
@@ -92,23 +166,25 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
-                    android:layout_weight="1.25" />
+                    android:layout_weight="1.35" />
             </LinearLayout>
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="What CPS do you want? (1 – 9,000)"
+                android:layout_marginTop="10dp"
+                android:text="CPS target (tap the green value for quick timing)"
                 android:textColor="#E8F7FF"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/cpsValueText"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:clickable="true"
+                android:focusable="true"
                 android:text="10 CPS"
                 android:textColor="#39FF88"
                 android:textSize="24sp"
@@ -130,9 +206,9 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:backgroundTint="#FF2BD6"
-                android:hint="CPS (1–9000)"
-                android:inputType="number"
-                android:maxLength="4"
+                android:hint="CPS value"
+                android:inputType="numberDecimal"
+                android:maxLength="18"
                 android:textColor="#E8F7FF"
                 android:textColorHint="#5B6B88"
                 android:textSize="18sp" />
@@ -155,10 +231,128 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
+                android:clickable="true"
+                android:focusable="true"
                 android:lineSpacingExtra="2dp"
                 android:text="Interval 100 ms · 1 tap per cycle"
                 android:textColor="#8494B3"
                 android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- ===== Multi-button targets ===== -->
+        <LinearLayout
+            android:id="@+id/targetsCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Multi-Button Targets"
+                android:textColor="#00E5FF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/targetsSummaryText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="0 buttons"
+                android:textColor="#39FF88"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:id="@+id/targetsListContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="vertical" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/preset1x100Button"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="1×100"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/preset1x500Button"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="1×500"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/preset5x100Button"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="5×100"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/preset5x500Button"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="5×500"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/addTargetButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="＋ Add custom button"
+                    android:textColor="#041018"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/addScrollTargetButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="＋ Add scroll button"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Each button runs one-at-a-time at its own CPS and tap/scroll action. Drag numbered markers in the floating overlay or tap them to edit. Long-press or use the floating ＋ button for presets."
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- ===== Speed / limits card ===== -->
@@ -181,13 +375,12 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="4dp"
                 android:orientation="horizontal">
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -195,14 +388,14 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Interval jitter ±% (0–50)"
-                        android:textColor="#B8C7E0"
+                        android:textColor="#E8F7FF"
                         android:textSize="12sp" />
 
                     <EditText
                         android:id="@+id/jitterInput"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:backgroundTint="#26A69A"
+                        android:backgroundTint="#00E5FF"
                         android:hint="0"
                         android:inputType="number"
                         android:maxLength="2"
@@ -215,20 +408,21 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:layout_marginStart="8dp"
                     android:orientation="vertical">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Auto-stop after N cycles (0=∞)"
-                        android:textColor="#B8C7E0"
+                        android:text="Auto-stop cycles (0=∞)"
+                        android:textColor="#E8F7FF"
                         android:textSize="12sp" />
 
                     <EditText
                         android:id="@+id/maxCyclesInput"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:backgroundTint="#26A69A"
+                        android:backgroundTint="#00E5FF"
                         android:hint="0"
                         android:inputType="number"
                         android:maxLength="9"
@@ -238,57 +432,39 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <LinearLayout
-                android:layout_width="match_parent"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:text="Auto-stop timer (seconds, 0=∞)"
+                android:textColor="#E8F7FF"
+                android:textSize="12sp" />
 
-                <LinearLayout
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:orientation="vertical">
+            <EditText
+                android:id="@+id/maxSecondsInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:backgroundTint="#00E5FF"
+                android:hint="0"
+                android:inputType="number"
+                android:maxLength="9"
+                android:textColor="#E8F7FF"
+                android:textColorHint="#5B6B88"
+                android:textSize="16sp" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Auto-stop timer (seconds, 0=∞)"
-                        android:textColor="#B8C7E0"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/maxSecondsInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:backgroundTint="#26A69A"
-                        android:hint="0"
-                        android:inputType="number"
-                        android:maxLength="6"
-                        android:textColor="#E8F7FF"
-                        android:textColorHint="#5B6B88"
-                        android:textSize="16sp" />
-                </LinearLayout>
-
-                <CheckBox
-                    android:id="@+id/lowBatteryCheck"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:buttonTint="#39FF88"
-                    android:text="Stop when battery &lt; 15%"
-                    android:textColor="#E8F7FF"
-                    android:textSize="13sp" />
-            </LinearLayout>
+            <CheckBox
+                android:id="@+id/lowBatteryCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Stop when battery &lt; 15%"
+                android:textColor="#E8F7FF"
+                android:textSize="13sp" />
 
             <CheckBox
                 android:id="@+id/volumeShortcutCheck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:buttonTint="#39FF88"
                 android:text="Volume + starts/pauses · Volume − stops"
                 android:textColor="#E8F7FF"
                 android:textSize="13sp" />
@@ -314,13 +490,12 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="4dp"
                 android:orientation="horizontal">
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="8dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -328,7 +503,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Touch radius (0–30 px)"
-                        android:textColor="#B8C7E0"
+                        android:textColor="#E8F7FF"
                         android:textSize="12sp" />
 
                     <EditText
@@ -348,13 +523,14 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:layout_marginStart="8dp"
                     android:orientation="vertical">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Touch duration jitter ±% (0–50)"
-                        android:textColor="#B8C7E0"
+                        android:text="Duration jitter ±% (0–50)"
+                        android:textColor="#E8F7FF"
                         android:textSize="12sp" />
 
                     <EditText
@@ -376,13 +552,12 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:buttonTint="#FF2BD6"
                 android:text="Random human micro-pauses"
                 android:textColor="#E8F7FF"
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- ===== Mode card ===== -->
+        <!-- ===== Action mode card ===== -->
         <LinearLayout
             android:id="@+id/modeCard"
             android:layout_width="match_parent"
@@ -409,83 +584,90 @@
                 android:id="@+id/directionSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Finger direction (Swipe / Auto-Scroll)"
-                    android:textColor="#B8C7E0"
-                    android:textSize="13sp" />
+                    android:textColor="#E8F7FF"
+                    android:textSize="12sp" />
 
                 <RadioGroup
                     android:id="@+id/directionGroup"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical">
+                    android:orientation="horizontal">
 
                     <RadioButton
                         android:id="@+id/radioScrollUp"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="#00E5FF"
-                        android:text="Up (content scrolls down)"
-                        android:textColor="#E8F7FF" />
+                        android:checked="true"
+                        android:text="Up"
+                        android:textColor="#E8F7FF"
+                        android:textSize="12sp" />
 
                     <RadioButton
                         android:id="@+id/radioScrollDown"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="#00E5FF"
-                        android:text="Down (content scrolls up)"
-                        android:textColor="#E8F7FF" />
+                        android:text="Down"
+                        android:textColor="#E8F7FF"
+                        android:textSize="12sp" />
 
                     <RadioButton
                         android:id="@+id/radioScrollLeft"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="#00E5FF"
                         android:text="Left"
-                        android:textColor="#E8F7FF" />
+                        android:textColor="#E8F7FF"
+                        android:textSize="12sp" />
 
                     <RadioButton
                         android:id="@+id/radioScrollRight"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="#00E5FF"
                         android:text="Right"
-                        android:textColor="#E8F7FF" />
+                        android:textColor="#E8F7FF"
+                        android:textSize="12sp" />
                 </RadioGroup>
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Swipe duration ms:"
+                        android:textColor="#E8F7FF"
+                        android:textSize="12sp" />
+
                     <EditText
                         android:id="@+id/swipeDurationInput"
-                        android:layout_width="0dp"
+                        android:layout_width="80dp"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
+                        android:layout_marginStart="6dp"
                         android:backgroundTint="#00E5FF"
-                        android:hint="Swipe duration ms"
+                        android:hint="300"
                         android:inputType="number"
                         android:maxLength="4"
                         android:textColor="#E8F7FF"
                         android:textColorHint="#5B6B88"
-                        android:textSize="15sp" />
+                        android:textSize="14sp" />
 
                     <CheckBox
                         android:id="@+id/swipeCurvedCheck"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:buttonTint="#00E5FF"
+                        android:layout_marginStart="8dp"
                         android:text="Curved"
                         android:textColor="#E8F7FF"
-                        android:textSize="13sp" />
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -493,7 +675,7 @@
                 android:id="@+id/shapeSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <Spinner
@@ -505,21 +687,20 @@
                     android:id="@+id/shapeSizeInput"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:backgroundTint="#00E5FF"
-                    android:hint="Shape size / radius px (20–2000)"
+                    android:hint="Shape radius px (20–2000)"
                     android:inputType="number"
                     android:maxLength="4"
                     android:textColor="#E8F7FF"
                     android:textColorHint="#5B6B88"
-                    android:textSize="16sp" />
+                    android:textSize="14sp" />
             </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/holdSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <EditText
@@ -527,19 +708,19 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:backgroundTint="#00E5FF"
-                    android:hint="Hold duration ms (20–10000)"
+                    android:hint="Hold ms (20–10000)"
                     android:inputType="number"
                     android:maxLength="5"
                     android:textColor="#E8F7FF"
                     android:textColorHint="#5B6B88"
-                    android:textSize="16sp" />
+                    android:textSize="14sp" />
             </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/burstSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <Spinner
@@ -552,7 +733,7 @@
                 android:id="@+id/pinchSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <Spinner
@@ -565,24 +746,21 @@
                 android:id="@+id/drawSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <Button
                     android:id="@+id/recordDrawButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/btn_primary"
-                    android:backgroundTint="@null"
                     android:text="Record freehand draw path"
-                    android:textColor="#041018"
-                    android:textStyle="bold" />
+                    android:textColor="#E8F7FF"
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/drawStatusText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:text="No draw path recorded"
                     android:textColor="#8494B3"
                     android:textSize="12sp" />
@@ -592,39 +770,36 @@
                 android:id="@+id/macroSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:orientation="vertical">
 
                 <Button
                     android:id="@+id/recordMacroButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/btn_primary"
-                    android:backgroundTint="@null"
                     android:text="Record live macro (touches &amp; swipes)"
-                    android:textColor="#041018"
-                    android:textStyle="bold" />
+                    android:textColor="#E8F7FF"
+                    android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/clearMacroButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
                     android:text="Clear recorded macro"
-                    android:textColor="#E8F7FF" />
+                    android:textColor="#FF8A9B"
+                    android:textSize="12sp" />
 
                 <TextView
                     android:id="@+id/macroStatusText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
                     android:text="No macro recorded"
                     android:textColor="#8494B3"
                     android:textSize="12sp" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- ===== Smart + card ===== -->
+        <!-- ===== Smart add card ===== -->
         <LinearLayout
             android:id="@+id/smartAddCard"
             android:layout_width="match_parent"
@@ -636,7 +811,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Smart “+” Add-Target Mode"
+                android:text="Legacy Smart “+” Add Mode"
                 android:textColor="#FF2BD6"
                 android:textSize="17sp"
                 android:textStyle="bold" />
@@ -651,9 +826,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Normal: + adds 3 targets, each gets 1/3 of the cycle. Plus: keeps per-tap timing (200(1) → 600(3)). Smart AI: parallel above 100 CPS, staggered with jitter at ≤100 CPS."
+                android:text="Kept for old presets. The floating ＋ Add button now adds one button at the global CPS; the split ＋ button opens multi-button presets (1×100, 1×500, 5×100 each, 5×500 each, scroll and custom)."
                 android:textColor="#8494B3"
-                android:textSize="12sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- ===== Pixel trigger card ===== -->
@@ -677,8 +852,6 @@
                 android:id="@+id/pixelTriggerCheck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:buttonTint="#39FF88"
                 android:text="Click only while pixel at crosshair changes color"
                 android:textColor="#E8F7FF"
                 android:textSize="13sp" />
@@ -687,14 +860,13 @@
                 android:id="@+id/triggerToleranceInput"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:backgroundTint="#39FF88"
-                android:hint="Color change tolerance (0–100)"
+                android:backgroundTint="#00E5FF"
+                android:hint="Color tolerance 0–100"
                 android:inputType="number"
                 android:maxLength="3"
                 android:textColor="#E8F7FF"
                 android:textColorHint="#5B6B88"
-                android:textSize="15sp" />
+                android:textSize="14sp" />
 
             <TextView
                 android:layout_width="match_parent"
@@ -703,6 +875,232 @@
                 android:text="Baseline color is captured when you press ▶ at the crosshair center. Requires Android 11+ screenshot capability."
                 android:textColor="#8494B3"
                 android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- ===== Profile / customization card ===== -->
+        <LinearLayout
+            android:id="@+id/profileCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Profile &amp; Customization"
+                android:textColor="#FF2BD6"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <FrameLayout
+                    android:layout_width="64dp"
+                    android:layout_height="64dp">
+
+                    <ImageView
+                        android:id="@+id/avatarImage"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@drawable/bg_avatar"
+                        android:clipToOutline="true"
+                        android:contentDescription="Profile avatar"
+                        android:scaleType="centerCrop" />
+
+                    <TextView
+                        android:id="@+id/avatarEmojiText"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center"
+                        android:text="🎯"
+                        android:textSize="28sp" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/profileNameText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Player"
+                        android:textColor="#E8F7FF"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/editProfileNameButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Edit profile name"
+                        android:textColor="#E8F7FF"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/pickAvatarButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Gallery photo"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/chooseEmojiButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="Emoji avatar"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Custom app display name"
+                android:textColor="#E8F7FF"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/appNameInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:backgroundTint="#FF2BD6"
+                android:hint="Auto Clicker Pro"
+                android:inputType="text"
+                android:maxLength="28"
+                android:textColor="#E8F7FF"
+                android:textColorHint="#5B6B88"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/applyAppNameButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Save display name"
+                android:textColor="#E8F7FF"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="App icon preset (changes launcher icon)"
+                android:textColor="#E8F7FF"
+                android:textSize="12sp" />
+
+            <Spinner
+                android:id="@+id/iconSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/applyIconButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Apply icon"
+                    android:textColor="#041018"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/pinShortcutButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="Pin custom shortcut"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/profileHintText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="The pinned shortcut uses your chosen name, avatar/gallery photo and icon where the launcher supports it."
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- ===== Close UI / reopen method card ===== -->
+        <LinearLayout
+            android:id="@+id/reopenCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Close UI &amp; Reopen Method"
+                android:textColor="#00E5FF"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/reopenSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp" />
+
+            <TextView
+                android:id="@+id/reopenInfoText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Choose how the floating UI comes back after you close it."
+                android:textColor="#8494B3"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/closeUiButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="✕ Close floating UI now"
+                android:textColor="#FF8A9B"
+                android:textSize="12sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="The floating panel also has a ✕ Close UI button that asks which reopen method to remember: floating bubble, volume button, notification or shake."
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- ===== Presets card ===== -->
@@ -802,6 +1200,73 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- ===== Bug report card ===== -->
+        <LinearLayout
+            android:id="@+id/bugCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Report a Bug"
+                android:textColor="#FF8A9B"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/bugDescriptionInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:backgroundTint="#FF8A9B"
+                android:gravity="top"
+                android:hint="Describe what went wrong, what you expected, and steps to reproduce…"
+                android:inputType="textMultiLine"
+                android:minLines="3"
+                android:textColor="#E8F7FF"
+                android:textColorHint="#5B6B88"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/copyBugButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Copy report + device info"
+                    android:textColor="#E8F7FF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/openBugIssueButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:text="Open GitHub issue"
+                    android:textColor="#041018"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="The report includes app version, device, Android, display, timing mode, targets and recent event logs. Nothing is sent until you submit the issue on GitHub."
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
+        </LinearLayout>
+
         <Button
             android:id="@+id/saveButton"
             android:layout_width="match_parent"
@@ -824,12 +1289,81 @@
             android:textColor="#041018"
             android:textStyle="bold" />
 
-        <TextView
+        <!-- ===== Credits footer ===== -->
+        <LinearLayout
+            android:id="@+id/creditsCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="CREDITS"
+                android:textColor="#FF2BD6"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.1" />
+
+            <TextView
+                android:id="@+id/creditTikTokText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="TikTok @eduardoferraz903"
+                android:textColor="#00E5FF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/creditAndroidCodeText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="Made with AndroidCode"
+                android:textColor="#FF2BD6"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/creditGitHubText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="AutoClicker on GitHub"
+                android:textColor="#39FF88"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/versionText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:text="v1.3.0"
+                android:textColor="#8494B3"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/helpText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:lineSpacingExtra="4dp"
-            android:text="FLOATING CONTROLS\n\n• Drag the red/cyan crosshair to the target and drag numbered markers to adjust them.\n\n• The vertical neon menu docks on the RIGHT by default. Buttons: ▶ Start / ■ Stop, ＋ Add (adds 3 smart targets; long-press for Normal / Plus / Smart AI), ⇄ Move (tap to switch Left/Right, or drag the button or ⋮⋮ grip anywhere then release to snap to the nearest side), － Remove (long-press to clear all), ⚙ Settings, ⋯ More.\n\n• ⚙ Settings: menu Left/Right, UI size 75% / 100% / 130%, opacity 20–100%, Ghost mode, live HUD, quick mode and Add + mode.\n\n• ⋯ More: dock Left/Right, quick mode, Add + mode, Ghost/HUD toggles, reset panel to top-right, center target, and clear all targets.\n\n• While clicking, the crosshair and markers ignore touches so gestures land on the app underneath. Ghost mode hides them completely while running. If the menu ever looks off-screen, open ⋯ More → Reset Panel.\n\n• Hold Volume + to start/pause and Volume − to stop (when enabled). Low battery below 15% stops clicking automatically.\n\n• Draw mode: record a freehand trace once, then replay it. Macro mode: record real taps/swipes with exact pauses, then loop them."
+            android:text="FLOATING CONTROLS\n\n• Drag the red/cyan crosshair to the target and drag numbered markers to adjust them. Tap a marker to edit its CPS, tap/scroll action, or delete it.\n\n• The vertical neon menu docks on the RIGHT by default. Buttons: ▶ Start / ■ Stop, ＋ Add (adds one button at the global CPS; long-press opens the add presets popup), split ＋ (presets 1×100, 1×500, 5×100 each, 5×500 each, scroll and custom), ⇄ Move, － Remove (long-press clears all), ⚙ Settings, ⋯ More, ✕ Close UI.\n\n• Multi-button mode runs buttons one-at-a-time: each button taps or scrolls at its own position and CPS. Presets show each button and the total CPS.\n\n• Real units: ns, µs, ms, s, min, h, d, wk, ps, fs. Advanced verification is required above 300 CPS and for ns / ps / fs timing.\n\n• The HUD shows Target vs Real measured CPS. Typing/CPS controls open Quick Timing in the app.\n\n• ✕ Close UI lets you pick how to restore: floating bubble, volume button, notification, or shake phone. The choice is remembered.\n\n• Profile: name, emoji or gallery avatar, custom display name, icon presets, pinned custom shortcut, bug reports with device/log info.\n\n• Credits: TikTok @eduardoferraz903 · Made with AndroidCode · github.com/androidcode-app/androidcode · github.com/ferrazleninhaa-ai/AutoClicker\n\n• While clicking, the crosshair and markers ignore touches so gestures land on the app underneath. Ghost mode hides them completely while running. Volume + starts/pauses and Volume − stops (when enabled). Low battery below 15% stops clicking automatically."
             android:textColor="#8494B3"
             android:textSize="12sp" />
 

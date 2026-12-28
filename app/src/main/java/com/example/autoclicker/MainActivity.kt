@@ -1,5 +1,6 @@
 package com.example.autoclicker
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -7,19 +8,27 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
@@ -28,14 +37,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
+import kotlin.math.sin
 
 class MainActivity : Activity() {
 
+    private lateinit var rootScroll: ScrollView
+    private lateinit var headerTitle: TextView
     private lateinit var statusText: TextView
     private lateinit var intervalInput: EditText
     private lateinit var unitSpinner: Spinner
@@ -44,6 +57,11 @@ class MainActivity : Activity() {
     private lateinit var cpsInput: EditText
     private lateinit var cpsChipRow: LinearLayout
     private lateinit var cpsInfoText: TextView
+    private lateinit var advanceStatusText: TextView
+    private lateinit var measuredCpsText: TextView
+    private lateinit var targetSummaryText: TextView
+    private lateinit var targetListContainer: LinearLayout
+    private lateinit var targetCard: View
     private lateinit var jitterInput: EditText
     private lateinit var maxCyclesInput: EditText
     private lateinit var maxSecondsInput: EditText
@@ -88,30 +106,33 @@ class MainActivity : Activity() {
     private lateinit var exportPresetButton: Button
     private lateinit var importPresetButton: Button
 
-    private val unitNames = arrayOf(
-        "Microseconds (µs)",
-        "Milliseconds (ms)",
-        "Seconds (s)",
-        "Minutes (min)",
-        "Hours (h)",
-        "Days (d)",
-        "Weeks (wk)"
-    )
-    private val unitFactorMs = doubleArrayOf(
-        0.001,
-        1.0,
-        1000.0,
-        60_000.0,
-        3_600_000.0,
-        86_400_000.0,
-        604_800_000.0
-    )
+    private lateinit var avatarImage: ImageView
+    private lateinit var avatarEmojiText: TextView
+    private lateinit var profileNameText: TextView
+    private lateinit var appNameInput: EditText
+    private lateinit var iconSpinner: Spinner
+    private lateinit var profileHintText: TextView
+    private lateinit var reopenSpinner: Spinner
+    private lateinit var reopenInfoText: TextView
+    private lateinit var bugDescriptionInput: EditText
+
     private val burstNames = arrayOf("Double burst (2×)", "Triple burst (3×)")
     private val pinchNames = arrayOf("Zoom in (spread fingers)", "Zoom out (pinch fingers)")
 
     private var suppressIntervalEvents = false
     private var updatingCpsUi = false
+    private var suppressReopenEvents = false
     private var presets: MutableList<Preset> = mutableListOf()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var polling = false
+    private val cpsPoller = object : Runnable {
+        override fun run() {
+            if (!polling) return
+            refreshAdvancedUi()
+            mainHandler.postDelayed(this, 500L)
+        }
+    }
 
     @Volatile
     private var updateCheckInProgress = false
@@ -119,9 +140,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        val root = findViewById<View>(R.id.rootBg)
-        root.background = TextureDrawable(resources.displayMetrics.density)
 
+        rootScroll = findViewById(R.id.rootBg)
+        rootScroll.background = TextureDrawable(resources.displayMetrics.density)
+
+        headerTitle = findViewById(R.id.headerTitle)
         statusText = findViewById(R.id.statusText)
         intervalInput = findViewById(R.id.intervalInput)
         unitSpinner = findViewById(R.id.unitSpinner)
@@ -130,6 +153,11 @@ class MainActivity : Activity() {
         cpsInput = findViewById(R.id.cpsInput)
         cpsChipRow = findViewById(R.id.cpsChipRow)
         cpsInfoText = findViewById(R.id.cpsInfoText)
+        advanceStatusText = findViewById(R.id.advancedStatusText)
+        measuredCpsText = findViewById(R.id.measuredCpsText)
+        targetSummaryText = findViewById(R.id.targetsSummaryText)
+        targetListContainer = findViewById(R.id.targetsListContainer)
+        targetCard = findViewById(R.id.targetsCard)
         jitterInput = findViewById(R.id.jitterInput)
         maxCyclesInput = findViewById(R.id.maxCyclesInput)
         maxSecondsInput = findViewById(R.id.maxSecondsInput)
@@ -173,56 +201,104 @@ class MainActivity : Activity() {
         deletePresetButton = findViewById(R.id.deletePresetButton)
         exportPresetButton = findViewById(R.id.exportPresetButton)
         importPresetButton = findViewById(R.id.importPresetButton)
+        avatarImage = findViewById(R.id.avatarImage)
+        avatarEmojiText = findViewById(R.id.avatarEmojiText)
+        profileNameText = findViewById(R.id.profileNameText)
+        appNameInput = findViewById(R.id.appNameInput)
+        iconSpinner = findViewById(R.id.iconSpinner)
+        profileHintText = findViewById(R.id.profileHintText)
+        reopenSpinner = findViewById(R.id.reopenSpinner)
+        reopenInfoText = findViewById(R.id.reopenInfoText)
+        bugDescriptionInput = findViewById(R.id.bugDescriptionInput)
 
         styleNeon()
         setupSpinners()
         setupCpsPanel()
         setupListeners()
+        IconPresets.syncIfNeeded(this)
         ensureDefaultPresets()
         populateFromPrefs()
         refreshPresets(0)
-
+        refreshProfileUi()
+        refreshReopenUi()
+        refreshAdvancedUi()
+        refreshVersionText()
         checkForUpdates(silent = true)
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("open_targets", false) == true) {
+            rootScroll.post {
+                val top = maxOf(0, targetCard.top - dp(12))
+                rootScroll.smoothScrollTo(0, top)
+            }
+        }
+        if (intent?.getBooleanExtra("open_timing", false) == true) {
+            mainHandler.post { showQuickTimingDialog() }
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun stylePrimary(button: Button) {
+        try {
+            button.background = getDrawable(R.drawable.btn_primary)
+            button.backgroundTintList = null
+            button.setTextColor(Color.parseColor("#041018"))
+        } catch (_: Exception) {
+        }
     }
 
     private fun styleNeon() {
         val cards = listOf(
-            R.id.cpsCard, R.id.timingCard, R.id.humanCard, R.id.modeCard,
-            R.id.smartAddCard, R.id.pixelCard, R.id.presetCard
+            R.id.advancedCard, R.id.cpsCard, R.id.targetsCard, R.id.timingCard,
+            R.id.humanCard, R.id.modeCard, R.id.smartAddCard, R.id.pixelCard,
+            R.id.profileCard, R.id.reopenCard, R.id.presetCard, R.id.bugCard,
+            R.id.creditsCard
         )
         for (id in cards) {
             findViewById<View>(id).background = Neon.card(this)
         }
         cpsValueText.setTextColor(Neon.GREEN)
-        val cpsTitle = findViewById<TextView>(R.id.cpsValueText)
-        cpsTitle.setTextColor(Neon.GREEN)
-        val cpsSeek = cpsSeekBar
-        cpsSeek.progressTintList = android.content.res.ColorStateList.valueOf(Neon.CYAN)
-        cpsSeek.thumbTintList = android.content.res.ColorStateList.valueOf(Neon.MAGENTA)
+        cpsSeekBar.progressTintList = android.content.res.ColorStateList.valueOf(Neon.CYAN)
+        cpsSeekBar.thumbTintList = android.content.res.ColorStateList.valueOf(Neon.MAGENTA)
+        stylePrimary(findViewById(R.id.enableButton))
+        stylePrimary(findViewById(R.id.quickTimingButton))
+        stylePrimary(findViewById(R.id.addTargetButton))
+        stylePrimary(findViewById(R.id.applyIconButton))
+        stylePrimary(findViewById(R.id.openBugIssueButton))
+        stylePrimary(findViewById(R.id.saveButton))
+        stylePrimary(findViewById(R.id.checkUpdateButton))
         buildCpsChips()
     }
 
     private fun buildCpsChips() {
         cpsChipRow.removeAllViews()
-        val presets = intArrayOf(10, 50, 100, 500, 1000, 5000, 9000)
+        val presets = doubleArrayOf(10.0, 50.0, 100.0, 300.0, 500.0, 1000.0, 5000.0, 9000.0)
         val density = resources.displayMetrics.density
         for (v in presets) {
             val chip = TextView(this).apply {
-                text = if (v >= 1000) "${v / 1000}.${(v % 1000) / 100}K" else v.toString()
-                if (v == 1000 || v == 5000 || v == 9000) text = v.toString()
+                text = ConfigUtil.formatCps(v)
                 textSize = 12f
                 setTextColor(Neon.CYAN)
-                gravity = android.view.Gravity.CENTER
+                gravity = Gravity.CENTER
                 setPadding(
                     (10 * density).toInt(), (5 * density).toInt(),
                     (10 * density).toInt(), (5 * density).toInt()
                 )
-                background = Neon.card(this@MainActivity, ColorUtil.DARK_CHIP, Neon.STROKE, 18f)
+                background = Neon.card(this@MainActivity, Color.parseColor("#0B1224"), Neon.STROKE, 18f)
                 setOnClickListener {
                     updatingCpsUi = true
-                    cpsInput.setText(v.toString())
+                    cpsInput.setText(ConfigUtil.formatCps(v))
                     updatingCpsUi = false
-                    setCpsFromControl(v, updateInputField = false)
+                    updateCpsFromTarget(v, updateInputField = false)
                 }
             }
             val lp = LinearLayout.LayoutParams(
@@ -234,17 +310,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private object ColorUtil {
-        val DARK_CHIP = android.graphics.Color.parseColor("#0B1224")
-    }
-
     private fun setupSpinners() {
-        setupSpinner(unitSpinner, unitNames)
+        setupSpinner(unitSpinner, TimeUnits.names)
         setupSpinner(modeSpinner, Mode.names)
         setupSpinner(shapeSpinner, ShapeMode.names)
         setupSpinner(burstSpinner, burstNames)
         setupSpinner(pinchSpinner, pinchNames)
         setupSpinner(addModeSpinner, AddMode.names)
+        setupSpinner(iconSpinner, IconPresets.names)
+        setupSpinner(reopenSpinner, ReopenMethod.names)
 
         modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -256,6 +330,24 @@ class MainActivity : Activity() {
         unitSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (!suppressIntervalEvents) recalcCpsFromInterval()
+                refreshAdvancedUi()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        reopenSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressReopenEvents) return
+                val idx = position.coerceIn(0, ReopenMethod.names.size - 1)
+                getSharedPreferences(Keys.PREFS, MODE_PRIVATE).edit()
+                    .putInt(Keys.REOPEN_METHOD, idx).apply()
+                updateReopenInfo(idx)
+                if (idx == ReopenMethod.NOTIFICATION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8101)
+                }
+                AutoClickService.instance?.onPrefsChanged()
+                Toast.makeText(this@MainActivity, "Reopen method: ${ReopenMethod.names[idx]}", Toast.LENGTH_SHORT).show()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -273,7 +365,10 @@ class MainActivity : Activity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser || updatingCpsUi) return
                 val cps = cpsFromSeek(progress)
-                setCpsFromControl(cps, updateInputField = true)
+                updatingCpsUi = true
+                cpsInput.setText(ConfigUtil.formatCps(cps))
+                updatingCpsUi = false
+                updateCpsFromTarget(cps, updateInputField = false)
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -293,87 +388,89 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (updatingCpsUi) return
-                val text = s?.toString()?.trim() ?: return
-                if (text.isEmpty()) return
-                val v = text.toIntOrNull() ?: return
-                if (v in 1..9000) {
-                    setCpsFromControl(v, updateInputField = false)
+                val text = s?.toString()?.trim()?.replace(',', '.') ?: return
+                if (text.isEmpty() || text == ".") return
+                val v = text.toDoubleOrNull() ?: return
+                if (v > 0.0 && !v.isNaN() && !v.isInfinite()) {
+                    updateCpsFromTarget(v, updateInputField = false)
                 }
             }
         })
     }
 
-    private fun cpsFromSeek(progress: Int): Int {
+    private fun cpsFromSeek(progress: Int): Double {
         val p = progress.coerceIn(0, 1000)
-        if (p <= 0) return 1
+        if (p <= 0) return 1.0
         val v = exp(ln(9000.0) * p / 1000.0)
-        return v.roundToInt().coerceIn(1, 9000)
+        return v.coerceIn(1.0, 9000.0)
     }
 
-    private fun seekFromCps(cps: Int): Int {
-        if (cps <= 1) return 0
-        val p = ln(cps.toDouble().coerceIn(1.0, 9000.0)) / ln(9000.0) * 1000.0
+    private fun seekFromCps(cps: Double): Int {
+        if (cps <= 1.0) return 0
+        val p = ln(cps.coerceIn(1.0, 9000.0)) / ln(9000.0) * 1000.0
         return p.roundToInt().coerceIn(0, 1000)
     }
 
-    private fun setCpsFromControl(cps: Int, updateInputField: Boolean) {
-        val c = cps.coerceIn(1, 9000)
+    /** Applies a target CPS to the CPS controls and interval input (uses the best real unit). */
+    private fun updateCpsFromTarget(cpsIn: Double, updateInputField: Boolean) {
+        val cps = cpsIn.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        val ns = TimeUnits.intervalFor(cps)
+        val bestUnit = TimeUnits.bestUnitForNs(ns)
+        val bestValue = TimeUnits.fromNs(ns, bestUnit)
         updatingCpsUi = true
         if (updateInputField) {
-            cpsInput.setText(c.toString())
+            cpsInput.setText(ConfigUtil.formatCps(cps))
             cpsInput.setSelection(cpsInput.text.length)
         }
-        cpsValueText.text = "$c CPS"
-        val targetProgress = seekFromCps(c)
-        if (cpsSeekBar.progress != targetProgress) cpsSeekBar.progress = targetProgress
-        updatingCpsUi = false
-
-        val ms = 1000.0 / c
+        cpsValueText.text = "Target ${ConfigUtil.formatCps(cps)} CPS"
+        cpsSeekBar.progress = seekFromCps(cps)
         suppressIntervalEvents = true
-        unitSpinner.setSelection(1)
-        intervalInput.setText(ConfigUtil.formatNumber(ms, 3))
+        unitSpinner.setSelection(bestUnit)
+        intervalInput.setText(ConfigUtil.formatValue(bestValue))
         suppressIntervalEvents = false
-        updateCpsInfo(c)
+        updatingCpsUi = false
+        updateCpsInfo(ns, cps)
+        refreshAdvancedUi()
     }
 
     private fun recalcCpsFromInterval() {
         val raw = intervalInput.text.toString().trim().replace(',', '.')
         val value = raw.toDoubleOrNull() ?: return
         if (value <= 0.0) return
-        val idx = unitSpinner.selectedItemPosition.coerceIn(0, unitNames.size - 1)
-        val ms = value * unitFactorMs[idx]
-        if (ms <= 0.0) return
-        val cps = (1000.0 / ms).roundToInt().coerceIn(1, 9000)
+        val idx = unitSpinner.selectedItemPosition.coerceIn(0, TimeUnits.COUNT - 1)
+        val ns = TimeUnits.toNs(value, idx)
+        if (ns <= 0.0 || ns.isNaN() || ns.isInfinite()) return
+        val safeNs = ns.coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
+        val cps = TimeUnits.cpsFor(safeNs)
         updatingCpsUi = true
-        cpsInput.setText(cps.toString())
-        cpsValueText.text = "$cps CPS"
-        val p = seekFromCps(cps)
-        if (cpsSeekBar.progress != p) cpsSeekBar.progress = p
+        cpsInput.setText(ConfigUtil.formatCps(cps))
+        cpsValueText.text = "Target ${ConfigUtil.formatCps(cps)} CPS"
+        cpsSeekBar.progress = seekFromCps(cps)
         updatingCpsUi = false
-        updateCpsInfo(cps)
+        updateCpsInfo(safeNs, cps)
+        refreshAdvancedUi()
     }
 
-    private fun updateCpsInfo(cps: Int) {
-        val ms = 1000.0 / cps.coerceIn(1, 9000)
-        val b = StringBuilder()
-        if (cps > 1000) {
-            b.append("Turbo burst: ")
-            b.append(ConfigUtil.formatNumber(cps / 1000.0, 2))
-            b.append(" taps per 1 ms tick · ")
-            b.append(cps).append(" CPS")
-        } else {
-            b.append("Interval: ")
-            b.append(ConfigUtil.formatNumber(ms, 3))
-            b.append(" ms · 1 tap per cycle")
-        }
+    private fun updateCpsInfo(intervalNs: Double, cps: Double) {
         val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
-        val pts = ConfigUtil.parsePoints(prefs.getString(Keys.POINTS, "")).size
-        if (pts > 0) {
-            b.append("\nTargets: ").append(pts).append(" · loop ")
-            b.append(ConfigUtil.formatNumber(ms * pts, 1)).append(" ms (")
-            b.append(pts).append(" taps/loop)")
+        val targets = TargetStore.parse(prefs.getString(Keys.TARGETS, ""))
+        val b = StringBuilder()
+        b.append("Interval: ").append(TimeUnits.formatUnit(intervalNs, TimeUnits.bestUnitForNs(intervalNs)))
+        b.append(" · Target ").append(ConfigUtil.formatCps(cps)).append(" CPS")
+        b.append("\n").append(TimeUnits.describeConversions(intervalNs))
+        if (targets.isNotEmpty()) {
+            b.append("\n").append(TargetStore.shortSummary(targets, cps))
         }
         cpsInfoText.text = b.toString()
+    }
+
+    private fun updateCpsInfoFromInputs() {
+        val raw = intervalInput.text.toString().trim().replace(',', '.')
+        val value = raw.toDoubleOrNull() ?: return
+        if (value <= 0.0) return
+        val idx = unitSpinner.selectedItemPosition.coerceIn(0, TimeUnits.COUNT - 1)
+        val ns = TimeUnits.toNs(value, idx).coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
+        updateCpsInfo(ns, TimeUnits.cpsFor(ns))
     }
 
     private fun setupListeners() {
@@ -386,6 +483,32 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.checkUpdateButton).setOnClickListener {
             checkForUpdates(silent = false)
         }
+        findViewById<Button>(R.id.quickTimingButton).setOnClickListener { showQuickTimingDialog() }
+        findViewById<Button>(R.id.verifyAdvancedButton).setOnClickListener { requestManualAdvancedVerification() }
+        cpsValueText.setOnClickListener { showQuickTimingDialog() }
+        cpsInfoText.setOnClickListener { showQuickTimingDialog() }
+
+        // Targets
+        findViewById<Button>(R.id.preset1x100Button).setOnClickListener {
+            addTargetsPreset(1, 100.0, TargetAction.TAP, "Tap")
+        }
+        findViewById<Button>(R.id.preset1x500Button).setOnClickListener {
+            addTargetsPreset(1, 500.0, TargetAction.TAP, "Tap")
+        }
+        findViewById<Button>(R.id.preset5x100Button).setOnClickListener {
+            addTargetsPreset(5, 100.0, TargetAction.TAP, "Tap")
+        }
+        findViewById<Button>(R.id.preset5x500Button).setOnClickListener {
+            addTargetsPreset(5, 500.0, TargetAction.TAP, "Tap")
+        }
+        findViewById<Button>(R.id.addTargetButton).setOnClickListener {
+            showAddTargetDialog(TargetAction.TAP)
+        }
+        findViewById<Button>(R.id.addScrollTargetButton).setOnClickListener {
+            showAddTargetDialog(TargetAction.SCROLL_DOWN)
+        }
+
+        // Mode recorders
         recordDrawButton.setOnClickListener {
             val svc = AutoClickService.instance
             if (svc == null) {
@@ -408,6 +531,40 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Recorded macro cleared", Toast.LENGTH_SHORT).show()
         }
 
+        // Profile / customization
+        findViewById<Button>(R.id.editProfileNameButton).setOnClickListener { editProfileName() }
+        findViewById<Button>(R.id.pickAvatarButton).setOnClickListener { pickAvatarFromGallery() }
+        findViewById<Button>(R.id.chooseEmojiButton).setOnClickListener { chooseEmojiAvatar() }
+        findViewById<Button>(R.id.applyAppNameButton).setOnClickListener { applyAppDisplayName() }
+        findViewById<Button>(R.id.applyIconButton).setOnClickListener { applyLauncherIcon() }
+        findViewById<Button>(R.id.pinShortcutButton).setOnClickListener { pinCustomShortcut() }
+
+        // Close UI / reopen
+        findViewById<Button>(R.id.closeUiButton).setOnClickListener {
+            val svc = AutoClickService.instance
+            if (svc == null) {
+                Toast.makeText(this, "Enable the accessibility service and open the floating overlay first", Toast.LENGTH_SHORT).show()
+            } else {
+                svc.closeUiWithPicker()
+            }
+        }
+
+        // Bug report
+        findViewById<Button>(R.id.copyBugButton).setOnClickListener { copyBugReport() }
+        findViewById<Button>(R.id.openBugIssueButton).setOnClickListener { openBugIssue() }
+
+        // Credits
+        findViewById<TextView>(R.id.creditTikTokText).setOnClickListener {
+            openUrl("https://www.tiktok.com/@eduardoferraz903")
+        }
+        findViewById<TextView>(R.id.creditAndroidCodeText).setOnClickListener {
+            openUrl("https://github.com/androidcode-app/androidcode")
+        }
+        findViewById<TextView>(R.id.creditGitHubText).setOnClickListener {
+            openUrl("https://github.com/ferrazleninhaa-ai/AutoClicker")
+        }
+
+        // Presets
         savePresetButton.setOnClickListener {
             val defaultName = "Preset ${presets.size + 1}"
             showTextDialog("Save profile", "Profile name", defaultName) { name ->
@@ -435,6 +592,8 @@ class MainActivity : Activity() {
             p.config.applyTo(prefs)
             AutoClickService.instance?.onPrefsChanged()
             populateFromPrefs()
+            refreshTargetsUi()
+            refreshAdvancedUi()
             Toast.makeText(this, "Loaded: ${p.name}", Toast.LENGTH_SHORT).show()
         }
         renamePresetButton.setOnClickListener {
@@ -507,6 +666,713 @@ class MainActivity : Activity() {
         }
     }
 
+    // =====================================================================
+    // Quick timing / advanced verification
+    // =====================================================================
+
+    private fun showQuickTimingDialog() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+        }
+        val hint = TextView(this).apply {
+            text = "Current target: ${ConfigUtil.formatCps(cfg.cps)} CPS · ${TimeUnits.formatUnit(cfg.intervalNs, cfg.unitIndex)}"
+            setTextColor(Neon.CYAN)
+            textSize = 13f
+        }
+        box.addView(hint)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        val valueEdit = EditText(this).apply {
+            hint = "100"
+            setText(cfg.valueText)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSelection(text.length)
+        }
+        row.addView(valueEdit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val unitSpin = Spinner(this)
+        setupSpinner(unitSpin, TimeUnits.names)
+        unitSpin.setSelection(cfg.unitIndex.coerceIn(0, TimeUnits.COUNT - 1))
+        row.addView(unitSpin, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f))
+        box.addView(row)
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        val quickCps = doubleArrayOf(10.0, 100.0, 500.0, 1000.0)
+        for (c in quickCps) {
+            val chip = Button(this).apply {
+                text = ConfigUtil.formatCps(c)
+                textSize = 11f
+                setTextColor(Neon.CYAN)
+                setOnClickListener {
+                    val ns = TimeUnits.intervalFor(c)
+                    val bestUnit = TimeUnits.bestUnitForNs(ns)
+                    unitSpin.setSelection(bestUnit)
+                    valueEdit.setText(ConfigUtil.formatValue(TimeUnits.fromNs(ns, bestUnit)))
+                    valueEdit.setSelection(valueEdit.text.length)
+                }
+            }
+            chipRow.addView(chip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(chipRow)
+        val note = TextView(this).apply {
+            text = "Real units: ns, µs, ms, s, min, h, d, wk, ps, fs. >300 CPS and ns/ps/fs need advanced verification."
+            setTextColor(Neon.MUTED)
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        box.addView(note)
+
+        AlertDialog.Builder(this)
+            .setTitle("Quick timing")
+            .setView(box)
+            .setPositiveButton("Apply") { _, _ ->
+                val raw = valueEdit.text.toString().trim().replace(',', '.')
+                val unitIdx = unitSpin.selectedItemPosition.coerceIn(0, TimeUnits.COUNT - 1)
+                applyTiming(raw, unitIdx, showToast = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun applyTiming(rawValue: String, unitIndex: Int, showToast: Boolean): Boolean {
+        val value = rawValue.toDoubleOrNull()
+        if (value == null || value <= 0.0 || value.isNaN() || value.isInfinite()) {
+            Toast.makeText(this, "Enter a valid interval above zero", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val unitIdx = unitIndex.coerceIn(0, TimeUnits.COUNT - 1)
+        val ns = TimeUnits.toNs(value, unitIdx).coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
+        val cps = TimeUnits.cpsFor(ns)
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val targets = TargetStore.parse(prefs.getString(Keys.TARGETS, ""))
+        val maxTarget = if (targets.isEmpty()) 0.0 else TargetStore.maxTargetCps(targets, cps)
+        val retry = { applyTiming(rawValue, unitIdx, showToast) }
+        if (!ensureAdvancedOrRetry(cps, ns, unitIdx, maxTarget, retry)) return false
+        val cfg = AppConfig.from(prefs)
+        val canonical = ConfigUtil.formatValue(TimeUnits.fromNs(ns, unitIdx))
+        cfg.copy(intervalNs = ns, valueText = canonical, unitIndex = unitIdx, cps = cps).applyTo(prefs)
+        AutoClickService.instance?.onPrefsChanged()
+        populateFromPrefs()
+        if (showToast) {
+            Toast.makeText(
+                this,
+                "Timing: ${TimeUnits.formatUnit(ns, unitIdx)} · ${ConfigUtil.formatCps(cps)} CPS",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return true
+    }
+
+    private fun requestManualAdvancedVerification() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        if (Advanced.isAllowed(this, prefs)) {
+            Toast.makeText(this, Advanced.statusLine(this, prefs), Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingAfterVerify = null
+        val cfg = AppConfig.from(prefs)
+        val reason = Advanced.reason(cfg.cps, cfg.intervalNs, cfg.unitIndex, 0.0)
+        showAdvancedDialog(reason, retryHint = "Manual verification confirms that you understand Android may queue or skip gestures at very high rates and that the Real CPS readout can be lower than the target.")
+    }
+
+    private fun showAdvancedDialog(reason: String, retryHint: String) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        AlertDialog.Builder(this)
+            .setTitle("⚠ Advanced verification")
+            .setMessage("$reason\n\n$retryHint")
+            .setPositiveButton("Verify & continue") { _, _ ->
+                prefs.edit().putBoolean(Keys.ADVANCED_VERIFIED, true).apply()
+                LogTail.add("Advanced verification completed in app")
+                refreshAdvancedUi()
+                Toast.makeText(this, "Advanced timing verified", Toast.LENGTH_SHORT).show()
+                val action = pendingAfterVerify
+                pendingAfterVerify = null
+                action?.invoke()
+            }
+            .setNegativeButton("Cancel") { _, _ -> pendingAfterVerify = null }
+            .show()
+    }
+
+    private var pendingAfterVerify: (() -> Unit)? = null
+
+    private fun ensureAdvancedOrRetry(
+        cps: Double,
+        intervalNs: Double,
+        unitIndex: Int,
+        maxTargetCps: Double,
+        retry: () -> Unit
+    ): Boolean {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val needs = Advanced.needsVerification(cps, intervalNs, unitIndex, maxTargetCps) ||
+            TimeUnits.requiresAdvanced(unitIndex) ||
+            maxOf(cps, maxTargetCps) > Advanced.CPS_LIMIT
+        if (!needs) return true
+        if (Advanced.isAllowed(this, prefs)) return true
+        val reason = Advanced.reason(maxOf(cps, maxTargetCps), intervalNs, unitIndex, 0.0)
+        pendingAfterVerify = retry
+        showAdvancedDialog(reason, retryHint = "Confirm to allow this timing.")
+        return false
+    }
+
+    // =====================================================================
+    // Multi-button targets
+    // =====================================================================
+
+    private fun currentTargetsList(): MutableList<ClickTarget> {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        return TargetStore.load(prefs, cfg.cps)
+    }
+
+    private fun refreshTargetsUi() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val list = TargetStore.load(prefs, cfg.cps)
+        targetSummaryText.text = TargetStore.shortSummary(list, cfg.cps)
+        targetListContainer.removeAllViews()
+        if (list.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "No buttons yet. Tap a preset or add a custom button. All floating targets run one-at-a-time with their own position, CPS and action."
+                setTextColor(Neon.MUTED)
+                textSize = 11f
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            targetListContainer.addView(empty)
+            return
+        }
+        for (i in list.indices) {
+            val t = list[i]
+            val eff = TargetStore.cpsOf(t, cfg.cps)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(5), dp(4), dp(5))
+                background = Neon.card(this@MainActivity, Color.parseColor("#0E162A"), Color.argb(90, 0, 229, 255), 10f)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) }
+            }
+            val label = TextView(this).apply {
+                text = "${i + 1}. (${t.x}, ${t.y}) · ${ConfigUtil.formatCps(eff)} CPS" +
+                    (if (t.cps <= 0.0) " (global)" else "") + " · ${TargetAction.name(t.action)}"
+                setTextColor(if (t.action == TargetAction.TAP) Neon.CYAN else Neon.AMBER)
+                textSize = 12f
+                isClickable = true
+                setOnClickListener { showEditTargetDialog(i) }
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val del = Button(this).apply {
+                text = "✕"
+                textSize = 11f
+                setTextColor(Neon.RED)
+                setPadding(dp(6), 0, dp(6), 0)
+                setOnClickListener { removeTargetAt(i) }
+            }
+            row.addView(del, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            targetListContainer.addView(row)
+        }
+    }
+
+    private fun saveTargetsAndRefresh(list: List<ClickTarget>) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        TargetStore.save(prefs, list)
+        if (list.isNotEmpty()) {
+            prefs.edit().putInt(Keys.MODE, Mode.MULTI_POINT).apply()
+            modeSpinner.setSelection(Mode.MULTI_POINT)
+            applyModeVisibility(Mode.MULTI_POINT)
+        }
+        AutoClickService.instance?.onPrefsChanged()
+        refreshTargetsUi()
+        updateCpsInfoFromInputs()
+        refreshAdvancedUi()
+    }
+
+    private fun targetRingPositions(count: Int): List<Pt> {
+        val dm = resources.displayMetrics
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cx = prefs.getInt(Keys.TARGET_X, dm.widthPixels / 2).coerceIn(16, dm.widthPixels - 16)
+        val cy = prefs.getInt(Keys.TARGET_Y, dm.heightPixels / 2).coerceIn(16, dm.heightPixels - 16)
+        fun clamp(x: Int, y: Int): Pt = Pt(
+            x.coerceIn(8, (dm.widthPixels - 8).coerceAtLeast(8)),
+            y.coerceIn(8, (dm.heightPixels - 8).coerceAtLeast(8))
+        )
+        if (count <= 1) return listOf(clamp(cx, cy))
+        val radius = minOf(dp(82), (minOf(dm.widthPixels, dm.heightPixels) / 3).coerceAtLeast(dp(48)))
+        val out = ArrayList<Pt>()
+        for (i in 0 until count) {
+            val angle = -Math.PI / 2.0 + i * 2.0 * Math.PI / count
+            out.add(clamp((cx + radius * cos(angle)).roundToInt(), (cy + radius * sin(angle)).roundToInt()))
+        }
+        return out
+    }
+
+    private fun addTargetsPreset(count: Int, perCps: Double, action: Int, actionLabel: String) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val list = currentTargetsList()
+        val safeCount = count.coerceIn(1, TargetStore.MAX_TARGETS)
+        val room = TargetStore.MAX_TARGETS - list.size
+        if (room <= 0) {
+            Toast.makeText(this, "Maximum ${TargetStore.MAX_TARGETS} buttons reached", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (room < safeCount) {
+            Toast.makeText(this, "Only $room button slot(s) left", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val actionIdx = action.coerceIn(0, TargetAction.names.size - 1)
+        val retry = { addTargetsPreset(count, perCps, action, actionLabel) }
+        if (!ensureAdvancedOrRetry(cfg.cps, cfg.intervalNs, cfg.unitIndex, perCps, retry)) return
+        val positions = targetRingPositions(safeCount)
+        for (p in positions) {
+            if (list.size >= TargetStore.MAX_TARGETS) break
+            list.add(ClickTarget(p.x, p.y, perCps, actionIdx))
+        }
+        saveTargetsAndRefresh(list)
+        val total = TargetStore.totalCps(list, cfg.cps)
+        val act = actionLabel.ifBlank { TargetAction.shortName(actionIdx) }
+        Toast.makeText(
+            this,
+            "Added $safeCount × ${ConfigUtil.formatCps(perCps)} CPS ($act) · total ${ConfigUtil.formatCps(total)} CPS",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun showAddTargetDialog(defaultAction: Int) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val existing = currentTargetsList()
+        val room = TargetStore.MAX_TARGETS - existing.size
+        if (room <= 0) {
+            Toast.makeText(this, "Maximum ${TargetStore.MAX_TARGETS} buttons reached", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+        }
+        box.addView(TextView(this).apply {
+            text = "Add custom button(s) · $room slot(s) left"
+            setTextColor(Neon.CYAN)
+            textSize = 13f
+        })
+        box.addView(TextView(this).apply {
+            text = "How many buttons (1–$room)"
+            setTextColor(Neon.TEXT)
+            textSize = 12f
+            setPadding(0, dp(6), 0, 0)
+        })
+        val countEdit = EditText(this).apply {
+            hint = "1"
+            setText("1")
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        box.addView(countEdit)
+        box.addView(TextView(this).apply {
+            text = "CPS for each new button (0 = follow global ${ConfigUtil.formatCps(cfg.cps)})"
+            setTextColor(Neon.TEXT)
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+        val cpsEdit = EditText(this).apply {
+            hint = ConfigUtil.formatCps(cfg.cps)
+            setText(ConfigUtil.formatCps(cfg.cps))
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSelection(text.length)
+        }
+        box.addView(cpsEdit)
+        box.addView(TextView(this).apply {
+            text = "Action for each new button"
+            setTextColor(Neon.TEXT)
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+        val actionSpinner = Spinner(this)
+        setupSpinner(actionSpinner, TargetAction.names)
+        actionSpinner.setSelection(defaultAction.coerceIn(0, TargetAction.names.size - 1))
+        box.addView(actionSpinner)
+        box.addView(TextView(this).apply {
+            text = "Tip: add them, then tap each row to give every button its own CPS/action."
+            setTextColor(Neon.MUTED)
+            textSize = 11f
+            setPadding(0, dp(4), 0, 0)
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Add custom button")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val n = countEdit.text.toString().trim().toIntOrNull()?.coerceIn(1, room) ?: 1
+                val rawCps = cpsEdit.text.toString().trim().replace(',', '.')
+                val cpsVal = rawCps.toDoubleOrNull()
+                if (cpsVal == null || cpsVal < 0.0 || cpsVal.isNaN() || cpsVal.isInfinite()) {
+                    Toast.makeText(this, "Enter a valid CPS value", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val action = actionSpinner.selectedItemPosition.coerceIn(0, TargetAction.names.size - 1)
+                addCustomTargets(n, cpsVal, action)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun addCustomTargets(count: Int, cpsForTarget: Double, action: Int) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val list = currentTargetsList()
+        val room = TargetStore.MAX_TARGETS - list.size
+        if (room <= 0) {
+            Toast.makeText(this, "Maximum ${TargetStore.MAX_TARGETS} buttons reached", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val safeCount = count.coerceIn(1, room)
+        val targetCps = if (cpsForTarget <= 0.0) 0.0 else cpsForTarget.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        val gateCps = if (targetCps <= 0.0) cfg.cps else targetCps
+        val retry = { addCustomTargets(count, cpsForTarget, action) }
+        if (!ensureAdvancedOrRetry(cfg.cps, cfg.intervalNs, cfg.unitIndex, gateCps, retry)) return
+        val positions = targetRingPositions(safeCount)
+        for (p in positions) {
+            if (list.size >= TargetStore.MAX_TARGETS) break
+            list.add(ClickTarget(p.x, p.y, targetCps, action.coerceIn(0, TargetAction.names.size - 1)))
+        }
+        saveTargetsAndRefresh(list)
+        val eff = if (targetCps <= 0.0) cfg.cps else targetCps
+        Toast.makeText(
+            this,
+            "Added $safeCount × ${ConfigUtil.formatCps(eff)} CPS (${TargetAction.shortName(action)}) · total ${ConfigUtil.formatCps(TargetStore.totalCps(list, cfg.cps))} CPS",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun showEditTargetDialog(index: Int) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val list = currentTargetsList()
+        if (index !in list.indices) {
+            refreshTargetsUi()
+            return
+        }
+        val t = list[index]
+        val effective = TargetStore.cpsOf(t, cfg.cps)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(4))
+        }
+        box.addView(TextView(this).apply {
+            text = "Button ${index + 1} · position (${t.x}, ${t.y})"
+            setTextColor(Neon.CYAN)
+            textSize = 13f
+        })
+        box.addView(TextView(this).apply {
+            text = "CPS (0 = follow global ${ConfigUtil.formatCps(cfg.cps)})"
+            setTextColor(Neon.TEXT)
+            textSize = 12f
+            setPadding(0, dp(6), 0, 0)
+        })
+        val cpsEdit = EditText(this).apply {
+            hint = ConfigUtil.formatCps(effective)
+            setText(ConfigUtil.formatCps(effective))
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSelection(text.length)
+        }
+        box.addView(cpsEdit)
+        box.addView(TextView(this).apply {
+            text = "Action"
+            setTextColor(Neon.TEXT)
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+        val actionSpinner = Spinner(this)
+        setupSpinner(actionSpinner, TargetAction.names)
+        actionSpinner.setSelection(t.action.coerceIn(0, TargetAction.names.size - 1))
+        box.addView(actionSpinner)
+
+        AlertDialog.Builder(this)
+            .setTitle("Edit button ${index + 1}")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val raw = cpsEdit.text.toString().trim().replace(',', '.')
+                val newCps = if (raw.isEmpty()) 0.0 else raw.toDoubleOrNull()
+                if (newCps == null || newCps < 0.0 || newCps.isNaN() || newCps.isInfinite()) {
+                    Toast.makeText(this, "Enter 0 for global or a positive CPS", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val action = actionSpinner.selectedItemPosition.coerceIn(0, TargetAction.names.size - 1)
+                updateTarget(index, newCps, action)
+            }
+            .setNeutralButton("Delete") { _, _ -> removeTargetAt(index) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateTarget(index: Int, newCps: Double, action: Int) {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val cfg = AppConfig.from(prefs)
+        val storeCps = if (newCps <= 0.0) 0.0 else newCps.coerceIn(TimeUnits.MIN_CPS, TimeUnits.MAX_CPS)
+        val gateCps = if (storeCps <= 0.0) cfg.cps else storeCps
+        val retry = { updateTarget(index, newCps, action) }
+        if (!ensureAdvancedOrRetry(cfg.cps, cfg.intervalNs, cfg.unitIndex, gateCps, retry)) return
+        val list = currentTargetsList()
+        if (index !in list.indices) {
+            refreshTargetsUi()
+            return
+        }
+        val old = list[index]
+        list[index] = old.copy(cps = storeCps, action = action.coerceIn(0, TargetAction.names.size - 1))
+        saveTargetsAndRefresh(list)
+        Toast.makeText(this, "Button ${index + 1} updated", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeTargetAt(index: Int) {
+        val list = currentTargetsList()
+        if (index !in list.indices) return
+        list.removeAt(index)
+        saveTargetsAndRefresh(list)
+        Toast.makeText(this, "Button removed · ${list.size} left", Toast.LENGTH_SHORT).show()
+    }
+
+    // =====================================================================
+    // Profile / customization
+    // =====================================================================
+
+    private fun refreshProfileUi() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val appName = ProfileStore.appName(prefs)
+        headerTitle.text = appName.uppercase(Locale.US)
+        profileNameText.text = ProfileStore.profileName(prefs)
+        avatarEmojiText.text = ProfileStore.avatarEmoji(prefs)
+        if (appNameInput.text.toString() != appName) {
+            appNameInput.setText(appName)
+        }
+        val iconIdx = ProfileStore.iconStyle(prefs)
+        iconSpinner.setSelection(iconIdx.coerceIn(0, IconPresets.names.size - 1), false)
+        val uri = ProfileStore.avatarUri(prefs)
+        if (uri.isBlank()) {
+            avatarImage.setImageDrawable(null)
+            avatarEmojiText.visibility = View.VISIBLE
+            profileHintText.text = "The pinned shortcut uses your chosen name, avatar/gallery photo and icon where the launcher supports it."
+        } else {
+            profileHintText.text = "Loading gallery avatar…"
+            val token = uri
+            Thread {
+                val bmp = ExtrasUtil.decodeAvatar(applicationContext, token, 192)
+                mainHandler.post {
+                    val still = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+                        .getString(Keys.PROFILE_AVATAR_URI, "") ?: ""
+                    if (still == token && !isFinishing && !isDestroyed) {
+                        if (bmp != null) {
+                            avatarImage.setImageBitmap(bmp)
+                            avatarEmojiText.visibility = View.GONE
+                            profileHintText.text = "Gallery avatar active. Pin a shortcut to use it on your home screen."
+                        } else {
+                            avatarImage.setImageDrawable(null)
+                            avatarEmojiText.visibility = View.VISIBLE
+                            profileHintText.text = "Could not read the gallery photo — using emoji avatar instead."
+                        }
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun editProfileName() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        showTextDialog("Profile name", "Your name", ProfileStore.profileName(prefs)) { name ->
+            if (name.isBlank()) {
+                Toast.makeText(this, "Profile name cannot be empty", Toast.LENGTH_SHORT).show()
+                return@showTextDialog
+            }
+            prefs.edit().putString(Keys.PROFILE_NAME, name.take(24)).apply()
+            refreshProfileUi()
+            Toast.makeText(this, "Profile name saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun chooseEmojiAvatar() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        AlertDialog.Builder(this)
+            .setTitle("Choose emoji avatar")
+            .setItems(ProfileStore.emojis) { _, which ->
+                val emoji = ProfileStore.emojis[which.coerceIn(0, ProfileStore.emojis.size - 1)]
+                prefs.edit()
+                    .putString(Keys.PROFILE_AVATAR_EMOJI, emoji)
+                    .putString(Keys.PROFILE_AVATAR_URI, "")
+                    .apply()
+                refreshProfileUi()
+                Toast.makeText(this, "Emoji avatar saved: $emoji", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun pickAvatarFromGallery() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_PICK_AVATAR)
+        } catch (_: ActivityNotFoundException) {
+            try {
+                val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivityForResult(Intent.createChooser(fallback, "Choose profile photo"), REQUEST_PICK_AVATAR)
+            } catch (_: Exception) {
+                Toast.makeText(this, "No gallery app found", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_AVATAR && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+            prefs.edit().putString(Keys.PROFILE_AVATAR_URI, uri.toString()).apply()
+            refreshProfileUi()
+            Toast.makeText(this, "Gallery avatar saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun applyAppDisplayName() {
+        val name = appNameInput.text.toString().trim()
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        if (name.isEmpty()) {
+            prefs.edit().remove(Keys.APP_NAME).apply()
+        } else {
+            prefs.edit().putString(Keys.APP_NAME, name.take(28)).apply()
+        }
+        refreshProfileUi()
+        Toast.makeText(this, "Display name saved: ${ProfileStore.appName(prefs)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applyLauncherIcon() {
+        val idx = iconSpinner.selectedItemPosition.coerceIn(0, IconPresets.names.size - 1)
+        IconPresets.apply(this, idx)
+        refreshProfileUi()
+        Toast.makeText(this, "Launcher icon: ${IconPresets.names[idx]} (check your home screen)", Toast.LENGTH_LONG).show()
+    }
+
+    private fun pinCustomShortcut() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val label = appNameInput.text.toString().trim().ifEmpty { ProfileStore.appName(prefs) }
+        profileHintText.text = "Building shortcut icon…"
+        ShortcutPinner.pin(this, label, ProfileStore.avatarUri(prefs), ProfileStore.iconStyle(prefs)) { ok, msg ->
+            runOnUiThread {
+                profileHintText.text = msg
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // =====================================================================
+    // Reopen method / close UI
+    // =====================================================================
+
+    private fun updateReopenInfo(idx: Int) {
+        val safe = idx.coerceIn(0, ReopenMethod.names.size - 1)
+        reopenInfoText.text = ReopenMethod.descriptions[safe]
+    }
+
+    private fun refreshReopenUi() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val idx = prefs.getInt(Keys.REOPEN_METHOD, ReopenMethod.BUBBLE)
+            .coerceIn(0, ReopenMethod.names.size - 1)
+        suppressReopenEvents = true
+        reopenSpinner.setSelection(idx, false)
+        suppressReopenEvents = false
+        updateReopenInfo(idx)
+    }
+
+    // =====================================================================
+    // Advanced status / measured CPS / credits
+    // =====================================================================
+
+    private fun refreshAdvancedUi() {
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        advanceStatusText.text = Advanced.statusLine(this, prefs)
+        val cfg = AppConfig.from(prefs)
+        val svc = AutoClickService.instance
+        if (svc != null) {
+            val running = svc.isRunningPublic()
+            val target = svc.targetCpsPublic()
+            val real = svc.measuredCpsPublic()
+            measuredCpsText.text = if (running) {
+                "● RUNNING · Target ${ConfigUtil.formatCps(target)} CPS\nReal measured ${ConfigUtil.formatCps(real)} CPS"
+            } else {
+                "READY · Target ${ConfigUtil.formatCps(target)} CPS\nReal measured 0 CPS"
+            }
+            measuredCpsText.setTextColor(if (running) Neon.GREEN else Neon.CYAN)
+        } else {
+            measuredCpsText.text = "SERVICE OFF · Target ${ConfigUtil.formatCps(cfg.cps)} CPS\nEnable accessibility to see Real CPS"
+            measuredCpsText.setTextColor(Neon.MUTED)
+        }
+    }
+
+    private fun refreshVersionText() {
+        val version = currentVersionName()
+        val code = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        } catch (_: Exception) {
+            0L
+        }
+        findViewById<TextView>(R.id.versionText).text = "AutoClicker v$version ($code) · tap credits above"
+    }
+
+    // =====================================================================
+    // Bug report
+    // =====================================================================
+
+    private fun copyBugReport() {
+        val desc = bugDescriptionInput.text.toString()
+        val body = BugReport.build(this, desc)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("AutoClicker bug report", body))
+        Toast.makeText(this, "Bug report copied (${body.length} chars)", Toast.LENGTH_LONG).show()
+    }
+
+    private fun openBugIssue() {
+        val desc = bugDescriptionInput.text.toString().trim()
+        if (desc.isEmpty()) {
+            Toast.makeText(this, "Please describe the bug first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val body = BugReport.build(this, desc)
+        openUrl(BugReport.issueUrl(desc, body))
+    }
+
+    // =====================================================================
+    // Settings persistence
+    // =====================================================================
+
     private fun showTextDialog(title: String, hint: String, initial: String, onOk: (String) -> Unit) {
         val edit = EditText(this).apply {
             this.hint = hint
@@ -524,18 +1390,35 @@ class MainActivity : Activity() {
     private fun ensureDefaultPresets() {
         val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
         if (prefs.contains(Keys.PRESETS)) return
+        val turboNs = TimeUnits.intervalFor(9000.0)
         val turbo = AppConfig(
-            intervalMs = 1L, valueText = "0.111", unitIndex = 1, cps = 9000,
-            mode = Mode.SINGLE_TAP, touchRadius = 2, maxCycles = 0
+            intervalNs = turboNs,
+            valueText = ConfigUtil.formatValue(TimeUnits.fromNs(turboNs, TimeUnits.MS)),
+            unitIndex = TimeUnits.MS,
+            cps = 9000.0,
+            mode = Mode.SINGLE_TAP,
+            touchRadius = 2,
+            maxCycles = 0
         )
         val farm = AppConfig(
-            intervalMs = 100L, valueText = "100", unitIndex = 1, cps = 10,
-            mode = Mode.MULTI_POINT, jitter = 8, touchRadius = 8,
-            durationJitter = 12, microPause = true, addMode = AddMode.SMART
+            intervalNs = 100_000_000.0,
+            valueText = "100",
+            unitIndex = TimeUnits.MS,
+            cps = 10.0,
+            mode = Mode.MULTI_POINT,
+            jitter = 8,
+            touchRadius = 8,
+            durationJitter = 12,
+            microPause = true,
+            addMode = AddMode.SMART
         )
         val scroll = AppConfig(
-            intervalMs = 200L, valueText = "200", unitIndex = 1, cps = 5,
-            mode = Mode.AUTO_SCROLL, scrollDir = 0
+            intervalNs = 200_000_000.0,
+            valueText = "200",
+            unitIndex = TimeUnits.MS,
+            cps = 5.0,
+            mode = Mode.AUTO_SCROLL,
+            scrollDir = 0
         )
         PresetStore.saveAll(
             prefs,
@@ -561,7 +1444,7 @@ class MainActivity : Activity() {
         suppressIntervalEvents = true
         updatingCpsUi = true
         intervalInput.setText(cfg.valueText)
-        unitSpinner.setSelection(cfg.unitIndex.coerceIn(0, unitNames.size - 1))
+        unitSpinner.setSelection(cfg.unitIndex.coerceIn(0, TimeUnits.COUNT - 1))
         jitterInput.setText(cfg.jitter.toString())
         maxCyclesInput.setText(cfg.maxCycles.toString())
         maxSecondsInput.setText(cfg.maxSeconds.toString())
@@ -587,14 +1470,15 @@ class MainActivity : Activity() {
         addModeSpinner.setSelection(cfg.addMode.coerceIn(0, 2))
         pixelTriggerCheck.isChecked = cfg.triggerEnabled
         triggerToleranceInput.setText(cfg.triggerTolerance.toString())
-        cpsValueText.text = "${cfg.cps} CPS"
-        cpsInput.setText(cfg.cps.toString())
+        cpsValueText.text = "Target ${ConfigUtil.formatCps(cfg.cps)} CPS"
+        cpsInput.setText(ConfigUtil.formatCps(cfg.cps))
         cpsSeekBar.progress = seekFromCps(cfg.cps)
         updatingCpsUi = false
         suppressIntervalEvents = false
         applyModeVisibility(cfg.mode)
-        updateCpsInfo(cfg.cps)
+        updateCpsInfo(cfg.intervalNs, cfg.cps)
         updateDrawMacroStatus()
+        refreshTargetsUi()
     }
 
     private fun updateDrawMacroStatus() {
@@ -618,18 +1502,18 @@ class MainActivity : Activity() {
     private fun persistSettings(showToast: Boolean): Boolean {
         val rawValue = intervalInput.text.toString().trim().replace(',', '.')
         val value = rawValue.toDoubleOrNull()
-        if (value == null || value <= 0.0) {
+        if (value == null || value <= 0.0 || value.isNaN() || value.isInfinite()) {
             Toast.makeText(this, "Enter a valid interval value", Toast.LENGTH_SHORT).show()
             return false
         }
-        val unitIndex = unitSpinner.selectedItemPosition.coerceIn(0, unitNames.size - 1)
-        val msDouble = value * unitFactorMs[unitIndex]
-        if (msDouble <= 0.0) {
+        val unitIndex = unitSpinner.selectedItemPosition.coerceIn(0, TimeUnits.COUNT - 1)
+        val rawNs = TimeUnits.toNs(value, unitIndex)
+        if (rawNs <= 0.0 || rawNs.isNaN() || rawNs.isInfinite()) {
             Toast.makeText(this, "Interval must be above zero", Toast.LENGTH_SHORT).show()
             return false
         }
-        val intervalMs = msDouble.roundToLong().coerceAtLeast(1L)
-        val cps = (1000.0 / msDouble).roundToInt().coerceIn(1, 9000)
+        val intervalNs = rawNs.coerceIn(TimeUnits.MIN_INTERVAL_NS, TimeUnits.MAX_INTERVAL_NS)
+        val cps = TimeUnits.cpsFor(intervalNs)
 
         val sizeValue = shapeSizeInput.text.toString().trim().toIntOrNull()
         if (sizeValue == null || sizeValue < 20 || sizeValue > 2000) {
@@ -649,18 +1533,23 @@ class MainActivity : Activity() {
         }
         val tolerance = parseIntOrZero(triggerToleranceInput, "Pixel tolerance must be 0–100", 0, 100) ?: return false
 
+        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
+        val targets = TargetStore.parse(prefs.getString(Keys.TARGETS, ""))
+        val maxTarget = if (targets.isEmpty()) 0.0 else TargetStore.maxTargetCps(targets, cps)
+        val retry = { persistSettings(showToast) }
+        if (!ensureAdvancedOrRetry(cps, intervalNs, unitIndex, maxTarget, retry)) return false
+
         val dir = when {
             radioScrollDown.isChecked -> 1
             radioScrollLeft.isChecked -> 2
             radioScrollRight.isChecked -> 3
             else -> 0
         }
-
-        val prefs = getSharedPreferences(Keys.PREFS, MODE_PRIVATE)
         val old = AppConfig.from(prefs)
+        val canonicalValue = ConfigUtil.formatValue(TimeUnits.fromNs(intervalNs, unitIndex))
         val cfg = old.copy(
-            intervalMs = intervalMs,
-            valueText = rawValue,
+            intervalNs = intervalNs,
+            valueText = canonicalValue,
             unitIndex = unitIndex,
             cps = cps,
             mode = modeSpinner.selectedItemPosition.coerceIn(0, Mode.names.size - 1),
@@ -684,20 +1573,18 @@ class MainActivity : Activity() {
             triggerEnabled = pixelTriggerCheck.isChecked,
             triggerTolerance = tolerance,
             pointsRaw = old.pointsRaw,
+            targetsRaw = old.targetsRaw,
             drawPathRaw = old.drawPathRaw,
             macroRaw = old.macroRaw
         )
         cfg.applyTo(prefs)
         AutoClickService.instance?.onPrefsChanged()
         if (showToast) {
-            val note = if (cps > 1000) {
-                "Saved: $cps CPS burst (${ConfigUtil.formatNumber(cps / 1000.0, 2)}/ms)"
-            } else {
-                "Saved: ${ConfigUtil.formatNumber(1000.0 / cps, 3)} ms · $cps CPS"
-            }
+            val note = "Saved: ${TimeUnits.formatUnit(intervalNs, unitIndex)} · ${ConfigUtil.formatCps(cps)} CPS"
             Toast.makeText(this, note, Toast.LENGTH_LONG).show()
         }
-        updateCpsInfo(cps)
+        updateCpsInfo(intervalNs, cps)
+        refreshAdvancedUi()
         return true
     }
 
@@ -766,7 +1653,7 @@ class MainActivity : Activity() {
                 } else {
                     failed = true
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 failed = true
             } finally {
                 connection?.disconnect()
@@ -794,7 +1681,7 @@ class MainActivity : Activity() {
         return try {
             val info = packageManager.getPackageInfo(packageName, 0)
             info.versionName ?: "0"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "0"
         }
     }
@@ -858,10 +1745,10 @@ class MainActivity : Activity() {
         if (url.isBlank()) return
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "No browser found to open the download link", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Could not open the download link", Toast.LENGTH_SHORT).show()
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No browser found to open the link", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not open the link", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -869,6 +1756,25 @@ class MainActivity : Activity() {
         super.onResume()
         updateStatus()
         populateFromPrefs()
+        refreshProfileUi()
+        refreshReopenUi()
+        refreshAdvancedUi()
+        refreshVersionText()
+        polling = true
+        mainHandler.removeCallbacks(cpsPoller)
+        mainHandler.post(cpsPoller)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        polling = false
+        mainHandler.removeCallbacks(cpsPoller)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        polling = false
+        mainHandler.removeCallbacks(cpsPoller)
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
@@ -894,6 +1800,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val REQUEST_PICK_AVATAR = 7001
         private const val RELEASES_API =
             "https://api.github.com/repos/ferrazleninhaa-ai/AutoClicker/releases/latest"
     }
